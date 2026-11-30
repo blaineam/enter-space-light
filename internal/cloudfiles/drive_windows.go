@@ -111,9 +111,10 @@ func Supported(dir string) error {
 	return nil
 }
 
-// longName expands short names like RUNNER~1, which callbacks never use.
+// longName expands short names like RUNNER~1 in a path that exists, and
+// returns any other path unchanged.
 func longName(p string) string {
-	in, err := windows.UTF16PtrFromString(p)
+	in, err := windows.UTF16PtrFromString(long(p))
 	if err != nil {
 		return p
 	}
@@ -122,7 +123,7 @@ func longName(p string) string {
 	if err != nil || n == 0 || int(n) >= len(buf) {
 		return p
 	}
-	return windows.UTF16ToString(buf[:n])
+	return strings.TrimPrefix(windows.UTF16ToString(buf[:n]), `\\?\`)
 }
 
 func isLetter(s string) bool {

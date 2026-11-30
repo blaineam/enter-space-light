@@ -58,16 +58,18 @@ func long(p string) string {
 
 func longPtr(p string) (*uint16, error) { return windows.UTF16PtrFromString(long(p)) }
 
-// rel turns a full path from a callback into a path in the drive.
+// rel turns a full path from a callback into a path in the drive. Windows
+// passes on whatever form the calling program used, which can include short
+// names (RUNNER~1), so a path that doesn't match is expanded and tried again.
 func (f *folder) rel(full string) (string, bool) {
 	full = strings.TrimPrefix(full, `\\?\`)
-	if strings.EqualFold(full, f.root) {
-		return "", true
+	if r, ok := relativeTo(f.root, full); ok {
+		return r, true
 	}
-	if len(full) > len(f.root)+1 && strings.EqualFold(full[:len(f.root)], f.root) && full[len(f.root)] == '\\' {
-		return strings.ReplaceAll(full[len(f.root)+1:], `\`, "/"), true
+	if !strings.Contains(full, "~") {
+		return "", false
 	}
-	return "", false
+	return relativeTo(f.root, expand(full, longName))
 }
 
 func (f *folder) own(rels ...string) (done func()) {
