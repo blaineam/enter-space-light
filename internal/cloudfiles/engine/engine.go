@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -57,6 +56,8 @@ type Config struct {
 	Encoding encoder.MultiEncoder
 	// Settle is how long a file must be left alone before it is uploaded.
 	Settle time.Duration
+	// Notify tells the user about something done on their behalf.
+	Notify func(title, body string)
 	// ConfirmAfter is how long, besides a second listing, before something
 	// missing from the server is believed gone: some servers take a moment
 	// to show what was just written.
@@ -83,10 +84,12 @@ type Engine struct {
 	// again is set when something was left for later.
 	again atomic.Bool
 
-	failMu   sync.Mutex // guards the three maps below
+	failMu   sync.Mutex // guards the maps below
 	failed   map[string]string
 	skipped  map[string]bool
 	rejected map[string]rejection
+	// aside holds saves in progress, by the original's path.
+	aside map[string]abandoned
 }
 
 // rejection counts uploads of one version that the server stored wrongly.
@@ -145,7 +148,7 @@ func New(c Config) *Engine {
 		c.Device = "this computer"
 	}
 	return &Engine{c: c, mu: make(chan struct{}, 1), claims: newClaims(), missing: map[string]miss{},
-		failed: map[string]string{}, skipped: map[string]bool{}, rejected: map[string]rejection{}}
+		failed: map[string]string{}, skipped: map[string]bool{}, rejected: map[string]rejection{}, aside: map[string]abandoned{}}
 }
 
 // ---- names ----
@@ -196,20 +199,75 @@ func Ignored(name string, dir bool) bool {
 	return strings.HasSuffix(l, ".tmp") || strings.HasSuffix(l, ".crdownload") || strings.HasSuffix(l, ".partial")
 }
 
-var officeTemp = regexp.MustCompile(`^[0-9a-f]{8}\.tmp$`)
-
-// editorScratch reports names programs move an original to while saving over
-// it: Office's ("A1B2C3D4.tmp", "~WRL0001.tmp") and Windows' own
-// replace-file backup ("doc.txt~RF1a2b.TMP").
-func editorScratch(name string) bool {
-	l := strings.ToLower(name)
-	if !strings.HasSuffix(l, ".tmp") {
-		return strings.HasPrefix(l, "~$")
-	}
-	return strings.HasPrefix(l, "~") || strings.Contains(l, "~rf") || officeTemp.MatchString(l)
+// savingAside reports a rename that may be a program moving an original out
+// of the way while it saves: in the same folder, to a temporary name. Which
+// names programs use can't be listed, so any ".tmp" (or Office's "~$") is
+// given the benefit of the doubt, and undone if no new version arrives.
+func savingAside(from, to string) bool {
+	l := strings.ToLower(path.Base(to))
+	return parent(from) == parent(to) && !junk(l) &&
+		(strings.HasSuffix(l, ".tmp") || strings.HasPrefix(l, "~$"))
 }
 
-// junk is clutter that file managers recreate, not anyone's work.
+// abandoned is a save that never arrived.
+type abandoned struct {
+	to       string
+	deadline time.Time
+}
+
+// restoreAbandonedSaves renames an original back when nothing replaced it:
+// it was a real rename to a name that isn't synced, and left alone the file
+// would be one the server doesn't have under that name and can't be opened.
+func (e *Engine) restoreAbandonedSaves() {
+	e.failMu.Lock()
+	due := map[string]string{}
+	for from, a := range e.aside {
+		if !e.c.Now().Before(a.deadline) {
+			due[from] = a.to
+		}
+	}
+	e.failMu.Unlock()
+	for from, to := range due {
+		err := e.restore(from, to)
+		if err != nil {
+			e.result(to, err)
+			continue // tried again next time
+		}
+		e.failMu.Lock()
+		delete(e.aside, from)
+		delete(e.failed, to)
+		e.failMu.Unlock()
+	}
+}
+
+func (e *Engine) restore(from, to string) error {
+	if e.claims.claimed(from) || e.claims.claimed(to) {
+		return ErrBusy
+	}
+	if _, there, err := e.c.Local.Stat(from); err != nil || there {
+		return err // something is there: the save happened another way
+	}
+	l, there, err := e.c.Local.Stat(to)
+	if err != nil || !there || l.Dir || l.State == StateNew {
+		return err
+	}
+	if err := e.c.Local.MoveAside(to, path.Base(from)); err != nil {
+		return err
+	}
+	e.c.Logf("%q isn't a name that syncs, and nothing took %q's place: renamed it back", to, from)
+	if e.c.Notify != nil {
+		e.c.Notify("Renamed back: "+path.Base(from), "Files ending in .tmp aren't synced, so it has its old name again.")
+	}
+	return nil
+}
+
+func (e *Engine) savesPending() bool {
+	e.failMu.Lock()
+	defer e.failMu.Unlock()
+	return len(e.aside) > 0
+}
+
+// junk is clutter// junk is clutter that file managers recreate, not anyone's work.
 func junk(lower string) bool {
 	return lower == "desktop.ini" || lower == "thumbs.db" || lower == ".ds_store"
 }
@@ -368,6 +426,7 @@ func (e *Engine) Populated(dir string, shown []Placeholder) {
 
 // Pull brings one folder up to date with the remote.
 func (e *Engine) Pull(ctx context.Context, dir string) error {
+	e.restoreAbandonedSaves()
 	for range 4 {
 		gen := e.gen.Load()
 		items, err := e.list(ctx, dir)
@@ -654,6 +713,10 @@ func (e *Engine) Push(ctx context.Context, dir string, deep bool) (again bool, e
 	e.pushMu.Lock()
 	defer e.pushMu.Unlock()
 	e.again.Store(false)
+	e.restoreAbandonedSaves()
+	if e.savesPending() {
+		e.again.Store(true)
+	}
 	err = e.push(ctx, dir, deep)
 	if serr := e.c.Store.Save(); err == nil {
 		err = serr
@@ -1019,10 +1082,18 @@ func (e *Engine) Rename(ctx context.Context, from, to string, isDir bool) (err e
 	defer e.unlock()
 	// An editor moving the original file out of the way before saving. A
 	// folder renamed that way is just renamed.
-	saving := !isDir && editorScratch(path.Base(to)) && !Ignored(path.Base(from), false)
+	saving := !isDir && savingAside(from, to) && !Ignored(path.Base(from), false)
 	defer func() {
 		if err == nil {
 			e.gen.Add(1)
+			e.failMu.Lock()
+			delete(e.aside, to) // something took the original's place
+			if saving {
+				if _, tracked := e.c.Store.Get(from); tracked {
+					e.aside[from] = abandoned{to: to, deadline: e.c.Now().Add(saveWindow)}
+				}
+			}
+			e.failMu.Unlock()
 			if saving {
 				e.claims.set(e.claims.saving, e.c.Now().Add(saveWindow), from)
 			} else {
@@ -1238,8 +1309,10 @@ func (e *Engine) Fetch(ctx context.Context, rel string, fileSize, offset, length
 		return ErrStale
 	}
 	size := obj.Size()
-	if fileSize >= 0 && size != fileSize || length >= 0 && offset+length > size {
-		// Not the size of the placeholder being filled: another version.
+	// With a record, the version has been checked, and the file here may
+	// have been appended to. Without one the size is all there is to go on.
+	if !known && fileSize >= 0 && size != fileSize || length >= 0 && offset+length > size {
+		// Another version than the placeholder being filled.
 		return ErrStale
 	}
 	start := offset - offset%int64(align)

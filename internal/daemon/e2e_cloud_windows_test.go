@@ -154,6 +154,17 @@ func cloudDrive(t *testing.T, c *client.Client, home string, get func() status, 
 	if got := run(t, "[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes("+q(at("big.bin"))+"))).Replace('-','')"); !strings.EqualFold(got, hex.EncodeToString(sum[:])) {
 		t.Fatalf("9 MB download is wrong: %s", got)
 	}
+	// Opening a folder records what it showed, straight away.
+	run(t, "Get-ChildItem -LiteralPath "+q(at("docs/deep"))+" | Out-Null")
+	eventually(t, 3*time.Second, "records for the opened folder", func() bool {
+		matches, _ := filepath.Glob(filepath.Join(home, "state", "drives", "*", "items.json"))
+		for _, p := range matches {
+			if b, err := os.ReadFile(p); err == nil && bytes.Contains(b, []byte(`"docs/deep/er.txt":{"print"`)) {
+				return true
+			}
+		}
+		return false
+	})
 	if got := read("docs/deep/er.txt"); got != "deeper" {
 		t.Fatalf("read in a subfolder: %q", got)
 	}
@@ -179,6 +190,31 @@ func cloudDrive(t *testing.T, c *client.Client, home string, get func() status, 
 	serverHas("hello.txt", "saved by replace")
 	run(t, "[IO.File]::WriteAllText("+q(at("save.tmp"))+", 'saved by move'); cmd /c move /y "+q(at("save.tmp"))+" "+q(at("renamed.txt"))+" | Out-Null")
 	serverHas("renamed.txt", "saved by move")
+
+	// A save that parks the original under a name nobody has listed.
+	run(t, "[IO.File]::WriteAllText("+q(at("pptNEW1.tmp"))+", 'saved like an office app'); Rename-Item -LiteralPath "+q(at("hello.txt"))+" -NewName 'ppt3F2A.tmp'; Rename-Item -LiteralPath "+q(at("pptNEW1.tmp"))+" -NewName 'hello.txt'; Remove-Item -LiteralPath "+q(at("ppt3F2A.tmp")))
+	serverHas("hello.txt", "saved like an office app")
+	// Renaming to .tmp with nothing taking its place: the name comes back.
+	run(t, "Rename-Item -LiteralPath "+q(at("hello.txt"))+" -NewName 'parked.tmp'")
+	eventually(t, 2*time.Minute, "the file to get its name back", func() bool {
+		_, e1 := os.Lstat(at("hello.txt"))
+		_, e2 := os.Lstat(at("parked.tmp"))
+		return e1 == nil && os.IsNotExist(e2)
+	})
+	serverHas("hello.txt", "saved like an office app")
+	run(t, "[IO.File]::WriteAllText("+q(at("hello.txt"))+", 'saved by replace')")
+	serverHas("hello.txt", "saved by replace")
+
+	// Appending to a file that was never downloaded.
+	write(t, srv("journal.txt"), "first line;")
+	eventually(t, 3*time.Minute, "journal.txt to appear", func() bool { _, err := os.Lstat(at("journal.txt")); return err == nil })
+	if !onlineOnly(t, at("journal.txt")) {
+		t.Fatal("journal.txt was downloaded early")
+	}
+	run(t, "[IO.File]::AppendAllText("+q(at("journal.txt"))+", ' second line')")
+	serverHas("journal.txt", "first line; second line")
+	run(t, "Remove-Item -LiteralPath "+q(at("journal.txt")))
+	serverLacks("journal.txt")
 
 	// Delete a file, then a folder with things in it.
 	run(t, "Remove-Item -LiteralPath "+q(at("renamed.txt")))

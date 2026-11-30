@@ -235,7 +235,7 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 	}
 	d.engine = engine.New(engine.Config{
 		Fs: remoteFs, Local: f, Store: store, ReadOnly: v.Opt.ReadOnly,
-		Encoding: encoder.OS, Settle: settle, ConfirmAfter: confirmAfter, Device: host, Logf: cfg.Logf,
+		Encoding: encoder.OS, Settle: settle, ConfirmAfter: confirmAfter, Device: host, Notify: cfg.Notify, Logf: cfg.Logf,
 	})
 	if d.conn, err = cfapi.Connect(root, d.handle); err != nil {
 		cancel()

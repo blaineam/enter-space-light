@@ -408,12 +408,12 @@ func TestRenamingToAnUnsyncedNameIsRefused(t *testing.T) {
 	r := newRig(t)
 	r.put("thesis.docx", "years of work")
 	r.open("")
-	for _, to := range []string{"thesis.docx.partial", "thesis.docx.tmp", "thesis.crdownload", "thumbs.db"} {
+	for _, to := range []string{"thesis.docx.partial", "thesis.crdownload", "thumbs.db"} {
 		if err := r.e.Rename(ctx, "thesis.docx", to, false); !errors.Is(err, engine.ErrUnsyncedName) {
 			t.Fatalf("%s: %v", to, err)
 		}
 	}
-	for _, save := range []string{"~WRL0005.tmp", "A1B2C3D4.tmp", "thesis.docx~RF3f2a1.TMP"} {
+	for _, save := range []string{"~WRL0005.tmp", "A1B2C3D4.tmp", "thesis.docx~RF3f2a1.TMP", "ppt3F2A.tmp", "tmp9C41.tmp"} {
 		if err := r.e.Rename(ctx, "thesis.docx", save, false); err != nil {
 			t.Fatalf("an editor's save step %s: %v", save, err)
 		}
@@ -466,5 +466,93 @@ func TestDownloadOfAnotherSizeIsRefusedWithoutARecord(t *testing.T) {
 	err := r.e.Fetch(ctx, "a.txt", 2, 0, 2, 4096, 4096, func(int64, []byte) error { return nil })
 	if !errors.Is(err, engine.ErrStale) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// Renaming a file to something.tmp may be a save or a real rename. If no new
+// version arrives, the file gets its name back and the server never changed.
+func TestARenameToTmpThatIsNoSaveIsUndone(t *testing.T) {
+	now := time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)
+	var told []string
+	r := newRig(t, func(c *engine.Config) {
+		c.Now = func() time.Time { return now }
+		c.Notify = func(title, _ string) { told = append(told, title) }
+	})
+	r.put("thesis.docx", "years of work")
+	r.open("")
+	if err := r.e.Rename(ctx, "thesis.docx", "thesis.tmp", false); err != nil {
+		t.Fatal(err)
+	}
+	r.local.nodes["thesis.tmp"] = r.local.nodes["thesis.docx"]
+	delete(r.local.nodes, "thesis.docx")
+	r.e.Settled("thesis.docx", "thesis.tmp")
+	r.pull()
+	r.wantLocal("thesis.tmp") // might still be a save
+	now = now.Add(31 * time.Second)
+	r.push()
+	r.pull()
+	r.wantLocal("thesis.docx")
+	r.wantServer(map[string]string{"thesis.docx": "years of work"})
+	if len(told) != 1 || r.local.read("thesis.docx") != "years of work" {
+		t.Fatalf("told %v", told)
+	}
+}
+
+func TestACompletedSaveIsNotUndone(t *testing.T) {
+	now := time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)
+	r := newRig(t, func(c *engine.Config) { c.Now = func() time.Time { return now } })
+	r.put("doc.psd", "v1")
+	r.open("")
+	step := func(from, to string) {
+		t.Helper()
+		if err := r.e.Rename(ctx, from, to, false); err != nil {
+			t.Fatal(err)
+		}
+		r.local.nodes[to] = r.local.nodes[from]
+		delete(r.local.nodes, from)
+		r.e.Settled(from, to)
+	}
+	r.local.write("psA1B2.tmp", "v2")
+	step("doc.psd", "psC3D4.tmp")
+	step("psA1B2.tmp", "doc.psd")
+	// The backup is left behind for a while, then removed.
+	now = now.Add(time.Minute)
+	r.push()
+	r.wantServer(map[string]string{"doc.psd": "v2"})
+	r.wantLocal("doc.psd", "psC3D4.tmp")
+}
+
+// Two writes 600ms apart with the same size and no checksum are two versions.
+func TestNearbyTimesAreNotTheSameVersion(t *testing.T) {
+	r := newRig(t)
+	p := filepath.Join(r.root, "a.txt")
+	at := time.Date(2029, 5, 5, 5, 5, 5, 200_000_000, time.UTC)
+	r.put("a.txt", "AAAA")
+	if err := os.Chtimes(p, at, at); err != nil {
+		t.Fatal(err)
+	}
+	r.open("")
+	r.local.read("a.txt")
+	r.put("a.txt", "BBBB")
+	later := at.Add(600 * time.Millisecond)
+	if err := os.Chtimes(p, later, later); err != nil {
+		t.Fatal(err)
+	}
+	r.local.write("a.txt", "mine")
+	r.push()
+	if got := r.server(); got["a.txt"] != "BBBB" || len(got) != 2 {
+		t.Fatalf("the server's change was overwritten: %v", got)
+	}
+}
+
+// Appending to a file that hasn't been downloaded makes it bigger here than
+// on the server; the rest must still be fetchable.
+func TestAppendedFileCanFetchTheRest(t *testing.T) {
+	r := newRig(t)
+	r.put("log.txt", "0123456789")
+	r.open("")
+	err := r.e.Fetch(ctx, "log.txt", 15, 0, 10, 4096, 4096, func(int64, []byte) error { return nil })
+	if err != nil {
+		t.Fatal(err)
 	}
 }

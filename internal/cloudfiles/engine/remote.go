@@ -41,8 +41,9 @@ func (e *Engine) print(ctx context.Context, o fs.Object) string {
 
 // samePrint reports whether two prints are of the same version. A listing and
 // a direct question about one file don't always agree on the time: S3 lists
-// milliseconds and answers whole seconds. So times less than a second apart
-// match, and a checksum both have settles it.
+// milliseconds and answers whole seconds. So a checksum both have settles it;
+// otherwise two times less than a second apart match only if one of them is a
+// whole second. Two different finer times are two versions.
 func samePrint(a, b string) bool {
 	if a == b {
 		return true
@@ -60,18 +61,36 @@ func samePrint(a, b string) bool {
 		return false
 	}
 	d := time.Duration(t - u)
-	return d < time.Second && d > -time.Second
+	if d == 0 {
+		return true
+	}
+	whole := t%int64(time.Second) == 0 || u%int64(time.Second) == 0
+	return whole && d < time.Second && d > -time.Second
 }
 
 // settled is the server's own account of a file just written: some backends
 // hand back an object carrying our time rather than theirs. It is only used
-// if it is evidently the same file.
+// if it is evidently the same version, not another computer's write since: by
+// checksum where there is one, by time where there isn't.
 func (e *Engine) settled(ctx context.Context, written fs.Object) fs.Object {
 	o, err := e.c.Fs.NewObject(ctx, written.Remote())
 	if err != nil || o.Size() != written.Size() {
 		return written
 	}
-	return o
+	if ht := e.c.Fs.Hashes().GetOne(); ht != hash.None && !e.c.Fs.Features().SlowHash {
+		a, aerr := written.Hash(ctx, ht)
+		b, berr := o.Hash(ctx, ht)
+		if aerr == nil && berr == nil && a != "" && b != "" {
+			if a == b {
+				return o
+			}
+			return written
+		}
+	}
+	if samePrint(e.print(ctx, written), e.print(ctx, o)) {
+		return o
+	}
+	return written
 }
 
 // finishWithin bounds work that carries on after Windows stops waiting.
