@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/accounting"
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/rclone/rclone/lib/encoder"
 	"golang.org/x/text/unicode/norm"
@@ -1295,7 +1296,7 @@ func (e *Engine) object(ctx context.Context, rel string) (fs.Object, error) {
 
 // Fetch streams part of a file. write receives consecutive chunks, each a
 // multiple of align bytes long except the one that ends the file.
-func (e *Engine) Fetch(ctx context.Context, rel string, fileSize, offset, length int64, align, chunk int, write func(off int64, b []byte) error) error {
+func (e *Engine) Fetch(ctx context.Context, rel string, fileSize, offset, length int64, align, chunk int, write func(off int64, b []byte) error) (err error) {
 	// Deliberately without e.mu: reading must not wait for an upload.
 	rec, known := e.c.Store.Get(rel)
 	obj, err := e.object(ctx, rel)
@@ -1326,11 +1327,18 @@ func (e *Engine) Fetch(ctx context.Context, rel string, fileSize, offset, length
 	if start >= end {
 		return nil
 	}
-	in, err := operations.Open(ctx, obj, &fs.RangeOption{Start: start, End: end - 1})
+	stream, err := operations.Open(ctx, obj, &fs.RangeOption{Start: start, End: end - 1})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = in.Close() }()
+	// Counted like any rclone transfer, which is what applies the
+	// bandwidth limit.
+	tr := accounting.Stats(ctx).NewTransferRemoteSize(obj.Remote(), end-start, e.c.Fs, nil)
+	in := tr.Account(ctx, stream)
+	defer func() {
+		_ = in.Close()
+		tr.Done(ctx, err)
+	}()
 	chunk -= chunk % align
 	buf := make([]byte, chunk)
 	for pos := start; pos < end; {

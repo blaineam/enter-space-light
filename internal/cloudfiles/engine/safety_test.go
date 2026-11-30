@@ -17,6 +17,7 @@ import (
 
 	_ "github.com/rclone/rclone/backend/memory"
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/accounting"
 	"github.com/rclone/rclone/fs/object"
 	"github.com/rclone/rclone/lib/encoder"
 
@@ -554,5 +555,21 @@ func TestAppendedFileCanFetchTheRest(t *testing.T) {
 	err := r.e.Fetch(ctx, "log.txt", 15, 0, 10, 4096, 4096, func(int64, []byte) error { return nil })
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Downloads must be rclone transfers, or the bandwidth limit skips them.
+func TestDownloadsAreCountedAsTransfers(t *testing.T) {
+	r := newRig(t)
+	r.put("a.bin", strings.Repeat("x", 100_000))
+	r.open("")
+	group := "fetch-" + t.Name()
+	counted := accounting.WithStatsGroup(ctx, group)
+	err := r.e.Fetch(counted, "a.bin", -1, 0, -1, 4096, 4096, func(int64, []byte) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := accounting.StatsGroup(ctx, group).GetBytes(); got != 100_000 {
+		t.Fatalf("counted %d bytes", got)
 	}
 }

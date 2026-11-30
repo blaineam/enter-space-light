@@ -154,7 +154,8 @@ jobs:
       - name: The built-in drive and real apps
         shell: pwsh
         env:
-          ESL_E2E_CLOUD: "1"
+          # x64 runs the drive's own suite in the job above; Arm runs it here.
+          ESL_E2E_CLOUD: ${{ matrix.os == 'windows-11-arm' && '1' || '' }}
           ESL_E2E_APPS: "1"
           # On Arm a package may be missing: that is reported as skipped.
           ESL_E2E_REQUIRE: ${{ matrix.os == 'windows-latest' && 'libreoffice,vim' || '' }}

@@ -15,6 +15,8 @@ package daemon_test
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -25,6 +27,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/blaineam/enter-space-light/internal/client"
 	"github.com/blaineam/enter-space-light/internal/paths"
@@ -315,10 +320,41 @@ func vimSaves(t *testing.T, c *client.Client, home string, get func() status) {
 	d.onServer("a.txt", "b.txt", "c.txt")
 }
 
-// recycled reports whether the Recycle Bin holds a file with this content.
-func recycled(t *testing.T, content string) bool {
-	out, err := ps(t, `$ErrorActionPreference='SilentlyContinue'; @(Get-ChildItem -Force -Recurse -File C:\$Recycle.Bin -Filter '$R*' | Where-Object { $_.Length -eq `+itoa(len(content))+` -and (Get-Content -Raw -LiteralPath $_.FullName) -eq `+q(content)+` }).Count`)
-	return err == nil && out != "0" && out != ""
+// psTry is ps for questions whose hanging is itself an answer.
+func psTry(script string, limit time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; "+script)
+	cmd.WaitDelay = 5 * time.Second
+	b, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return strings.TrimSpace(string(b)), fmt.Errorf("no answer within %s", limit)
+	}
+	return strings.TrimSpace(string(b)), err
+}
+
+// recycled looks in the Recycle Bin for a file of this content. It lists
+// first and reads each candidate separately, logging what it finds: a
+// recycled copy that can't be read can't be restored.
+func recycled(t *testing.T, content string) (found, unreadable bool) {
+	t.Helper()
+	list, err := psTry(`$ErrorActionPreference='SilentlyContinue'; Get-ChildItem -Force -Recurse -File -LiteralPath 'C:\$Recycle.Bin' | Where-Object { $_.Name -like '$R*' -and $_.Length -eq `+itoa(len(content))+` } | ForEach-Object { '{0}|0x{1:X}' -f $_.FullName, [int]$_.Attributes }`, time.Minute)
+	t.Logf("Recycle Bin candidates (path|attributes): %q (%v)", list, err)
+	for _, line := range strings.Split(list, "\n") {
+		p, attrs, ok := strings.Cut(strings.TrimSpace(line), "|")
+		if !ok {
+			continue
+		}
+		got, err := psTry("Get-Content -Raw -LiteralPath "+q(p), 45*time.Second)
+		t.Logf("  reading %s (%s): %q %v", p, attrs, got, err)
+		switch {
+		case err != nil:
+			unreadable = true
+		case got == content:
+			found = true
+		}
+	}
+	return found, unreadable
 }
 
 // The Delete key goes through this shell call. Whatever Windows decides, the
@@ -343,8 +379,12 @@ func recycleBinDeletes(t *testing.T, c *client.Client, home string, get func() s
 		_, lerr := os.Lstat(d.at(file))
 		_, serr := os.Stat(d.srv(file))
 		here, there := lerr == nil, serr == nil
-		bin := recycled(t, content)
-		t.Logf("Recycle Bin delete of %s: error=%v %s | in the drive: %v, on the server: %v, in the Recycle Bin: %v", file, err, out, here, there, bin)
+		t.Logf("Recycle Bin delete of %s: error=%v %s | in the drive: %v, on the server: %v", file, err, out, here, there)
+		bin, unreadable := recycled(t, content)
+		t.Logf("  in the Recycle Bin and readable: %v; unreadable candidates: %v", bin, unreadable)
+		if !there && unreadable && !bin {
+			t.Errorf("%s: gone from the server, and the Recycle Bin copy can't be read", file)
+		}
 		switch {
 		case here != there:
 			t.Errorf("%s: the drive and the server disagree (drive %v, server %v)", file, here, there)
@@ -473,9 +513,7 @@ func streamingReads(t *testing.T, c *client.Client, home string, get func() stat
 		t.Fatalf("wrong data from a streamed read: %q", out)
 	}
 	attrs := attributes(t, d.at("movie.bin"))
-	onDisk, _ := ps(t, "fsutil file queryAllocRanges offset=0 length="+itoa(size)+" "+"file="+q(d.at("movie.bin"))+" | Out-String")
-	t.Logf("STREAMING at 2 MB/s, 120 MB file: first bytes after %ss, jump to 110 MB took %ss (a full download takes ~60s); still partly online after 20s: %v", fields[0], fields[2], attrs&0x00400000 != 0)
-	t.Logf("STREAMING ranges on disk: %s", onDisk)
+	t.Logf("STREAMING at 2 MB/s, 120 MB file: first bytes after %ss, jump to 110 MB took %ss (a full download takes ~60s); %d MB on disk after 20s more; still partly online: %v", fields[0], fields[2], allocated(t, d.at("movie.bin"))>>20, attrs&0x00400000 != 0)
 }
 
 func cloudApps(t *testing.T, c *client.Client, home string, get func() status) {
@@ -492,3 +530,18 @@ func cloudApps(t *testing.T, c *client.Client, home string, get func() status) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// allocated is how much of a file is really on the disk.
+func allocated(t *testing.T, p string) int64 {
+	t.Helper()
+	ptr, err := windows.UTF16PtrFromString(p)
+	must(t, err)
+	var high uint32
+	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCompressedFileSizeW")
+	low, _, callErr := proc.Call(uintptr(unsafe.Pointer(ptr)), uintptr(unsafe.Pointer(&high)))
+	if uint32(low) == 0xffffffff && callErr != windows.ERROR_SUCCESS {
+		t.Logf("size on disk: %v", callErr)
+		return -1
+	}
+	return int64(high)<<32 | int64(uint32(low))
+}
