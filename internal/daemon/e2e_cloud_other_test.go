@@ -11,3 +11,7 @@ import (
 func cloudDrives(t *testing.T, _ *client.Client, _ string, _ func() status) {
 	t.Skip("the built-in drive is Windows-only")
 }
+
+func cloudApps(t *testing.T, _ *client.Client, _ string, _ func() status) {
+	t.Skip("the built-in drive is Windows-only")
+}

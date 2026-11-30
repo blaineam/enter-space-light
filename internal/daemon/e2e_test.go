@@ -464,6 +464,10 @@ func TestE2E(t *testing.T) {
 		}
 	})
 
+	if os.Getenv("ESL_E2E_APPS") == "1" {
+		t.Run("apps", func(t *testing.T) { cloudApps(t, c, home, get) })
+	}
+
 	if os.Getenv("ESL_E2E_CLOUD") == "1" {
 		t.Run("cloud", func(t *testing.T) { cloudDrives(t, c, home, get) })
 	}

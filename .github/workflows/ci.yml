@@ -133,3 +133,30 @@ jobs:
           ESL_E2E_MOUNT: "1"
           CGO_ENABLED: "0" # as release builds: cgofuse loads the WinFsp DLL at runtime, no headers needed
         run: go test -tags e2e,cmount -count=1 -timeout 15m -run TestE2E -v ./internal/daemon
+
+  # Real programs against the built-in drive (LibreOffice, Vim, the Recycle
+  # Bin, Defender…), on x64 and on Windows 11 on Arm.
+  windows-apps:
+    name: Real apps on the built-in drive (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install LibreOffice and Vim
+        shell: pwsh
+        run: choco install libreoffice-fresh vim -y --no-progress
+      - name: The built-in drive and real apps
+        shell: pwsh
+        env:
+          ESL_E2E_CLOUD: "1"
+          ESL_E2E_APPS: "1"
+          # On Arm a package may be missing: that is reported as skipped.
+          ESL_E2E_REQUIRE: ${{ matrix.os == 'windows-latest' && 'libreoffice,vim' || '' }}
+          CGO_ENABLED: "0"
+        run: go test -tags e2e,cmount -count=1 -timeout 40m -run TestE2E -v ./internal/daemon
