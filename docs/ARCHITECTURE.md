@@ -78,6 +78,14 @@ The rules, each with a test in `engine_test.go`:
 7. A drive refuses a folder that already has files in it unless it made that folder for the same remote.
 8. Uploads never hold a global lock: Windows gives a delete or a folder listing about a minute.
 9. Between approving a delete or rename and Windows finishing it, the paths are held, so a sync pass can't send the old name back.
+10. A rename or download only applies to the server version this computer has seen.
+11. Uploads never delete their destination, even when the server's result differs from what was sent. Replacing or case-renaming sets the old file aside under a visible name, and only puts it back onto a name confirmed free: a failed reply doesn't mean nothing happened.
+12. Only placeholders actually created are given the server's history, and a downloaded copy without a record is never released.
+13. Versions are compared with `samePrint`: a checksum decides when both sides have one; times less than a second apart only match if one is a whole second (S3 lists milliseconds and answers whole seconds; `s3_test.go` runs rclone's real S3 backend).
+14. A listing taken before the engine changed the server is thrown away.
+15. A rename to `.tmp` in the same folder may be an editor's save; if nothing takes the original's place in 30 seconds it is renamed back.
+
+Known limits: a modified, partly downloaded file whose server copy changes stays unsent with an error; moving one file over another while the app is closed can leave records describing the wrong file (the content remains on the server under its old name); with the records lost, a downloaded file deleted on the server is uploaded again.
 
 `cfapi`'s structure layouts are checked against the Windows SDK header: `testdata/layout.c` prints them in CI, which compares the output with `testdata/layout.txt`, and `layout_test.go` compares the Go definitions with that file on every platform.
 

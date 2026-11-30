@@ -11,8 +11,12 @@ results."
 
 ## Rules for the tester (human or AI)
 
-- Test the **published installer** from the latest GitHub release, not a local
-  build.
+- Test the **published installer** from the latest GitHub release, unless the
+  person gave you a test build. A test build is the portable zip: skip
+  sections 1 and 7, and run `esl.exe quit` first if the app is already
+  installed. **It shares settings with the installed app**, and Windows drives
+  there switch to the built-in type, so ask before running it on a PC that has
+  real drives set up (or set `ESL_HOME=C:\esl-test\home` to keep it separate).
 - Use only throwaway data in `C:\esl-test`. Never back up, sync or mirror a
   real folder, and never run a mirror whose destination holds real files.
 - If `%APPDATA%\rclone\rclone.conf` already exists, copy it to
