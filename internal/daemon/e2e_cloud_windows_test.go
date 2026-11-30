@@ -138,7 +138,7 @@ func cloudDrive(t *testing.T, c *client.Client, home string, get func() status, 
 		t.Fatalf("read %q", got)
 	}
 	sum := sha256.Sum256(big)
-	if got := run(t, "(Get-FileHash -Algorithm SHA256 -LiteralPath "+q(at("big.bin"))+").Hash"); !strings.EqualFold(got, hex.EncodeToString(sum[:])) {
+	if got := run(t, "[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes("+q(at("big.bin"))+"))).Replace('-','')"); !strings.EqualFold(got, hex.EncodeToString(sum[:])) {
 		t.Fatalf("9 MB download is wrong: %s", got)
 	}
 	if got := read("docs/deep/er.txt"); got != "deeper" {
