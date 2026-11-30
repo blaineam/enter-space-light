@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -563,7 +564,7 @@ func TestDownloadsAreCountedAsTransfers(t *testing.T) {
 	r := newRig(t)
 	r.put("a.bin", strings.Repeat("x", 100_000))
 	r.open("")
-	group := "fetch-" + t.Name()
+	group := "fetch-" + t.Name() + filepath.Base(t.TempDir()) + strconv.FormatInt(time.Now().UnixNano(), 10)
 	counted := accounting.WithStatsGroup(ctx, group)
 	err := r.e.Fetch(counted, "a.bin", -1, 0, -1, 4096, 4096, func(int64, []byte) error { return nil })
 	if err != nil {

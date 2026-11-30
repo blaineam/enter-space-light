@@ -89,6 +89,10 @@ type Engine struct {
 	failed   map[string]string
 	skipped  map[string]bool
 	rejected map[string]rejection
+	// deleting holds approved deletes not yet seen to happen.
+	deleting map[string]deletion
+	deletes  int
+	deleteMu sync.Mutex // one round of committing at a time
 	// aside holds saves in progress, by the original's path.
 	aside map[string]abandoned
 }
@@ -149,7 +153,7 @@ func New(c Config) *Engine {
 		c.Device = "this computer"
 	}
 	return &Engine{c: c, mu: make(chan struct{}, 1), claims: newClaims(), missing: map[string]miss{},
-		failed: map[string]string{}, skipped: map[string]bool{}, rejected: map[string]rejection{}, aside: map[string]abandoned{}}
+		failed: map[string]string{}, skipped: map[string]bool{}, rejected: map[string]rejection{}, aside: map[string]abandoned{}, deleting: map[string]deletion{}}
 }
 
 // ---- names ----
@@ -743,7 +747,7 @@ func (e *Engine) push(ctx context.Context, dir string, deep bool) error {
 		if Ignored(l.Name, l.Dir) {
 			continue
 		}
-		if e.claims.isHeld(e.c.Now(), rel) {
+		if e.claims.isHeld(e.c.Now(), rel) || e.beingDeleted(rel) {
 			e.again.Store(true)
 			continue
 		}
@@ -1238,7 +1242,7 @@ func (e *Engine) Settled(rels ...string) { e.claims.clear(e.claims.pending, rels
 
 // leaveAlone reports whether a listing must not touch rel right now.
 func (e *Engine) leaveAlone(rel string) bool {
-	return e.claims.claimed(rel) || e.claims.isHeld(e.c.Now(), rel)
+	return e.claims.claimed(rel) || e.claims.isHeld(e.c.Now(), rel) || e.beingDeleted(rel)
 }
 
 // Opened reports whether a folder has been listed here.

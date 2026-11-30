@@ -401,9 +401,8 @@ func recycleBinDeletes(t *testing.T, c *client.Client, home string, get func() s
 		}
 	}
 	if _, err := os.Stat(d.srv("online.txt")); err == nil {
-		// Refused above. Asking again after a pause, without the Recycle
-		// Bin, is a deliberate permanent delete and works.
-		time.Sleep(35 * time.Second)
+		// Refused above. Deleting it without the Recycle Bin is deliberate,
+		// and works.
 		run(t, "Remove-Item -LiteralPath "+q(d.at("online.txt"))+" -Force")
 		eventually(t, time.Minute, "the deliberate delete", func() bool {
 			_, err := os.Stat(d.srv("online.txt"))

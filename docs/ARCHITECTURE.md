@@ -62,14 +62,14 @@ internal/cloudfiles          sync root, callbacks, the local folder, watcher, dr
 
 A drive is a **sync root**: an ordinary NTFS folder of placeholder files. A drive letter is a `subst` of that folder (per user, no administrator rights); the folder then lives under `%LOCALAPPDATA%\EnterSpaceLight\drive-files`.
 
-- Windows calls the app to list a folder the first time it is opened, to download a file's content, and **before** any delete or rename, which the app can refuse.
+- Windows calls the app to list a folder the first time it is opened, to download a file's content, and **before** any delete or rename, which the app can refuse. See rule 16 about deletes.
 - Local edits are found by watching the folder. A file is uploaded after 3 quiet seconds, opened so nothing can write to it meanwhile, and marked in sync only if it still hasn't changed. Remotes that show half-written files get a temporary name first.
 - Server changes are found by re-listing the folders that have been opened (immediately for remotes with change notification).
 - The engine keeps a **record** of each item as the server had it when both sides agreed (`drives/<hash>/items.json`). That record is what tells a local edit from a server one.
 
 The rules, each with a test in `engine_test.go`:
 
-1. The server is deleted from only in answer to Windows reporting a delete (or a move out of the drive). An item merely missing from the folder is put back.
+1. The server is deleted from only after Windows has asked to delete an item **and** the item has gone from the folder (or in a move out of the drive). An item merely missing from the folder is put back.
 2. A folder is never deleted recursively on the server: Explorer deletes the contents one by one, and anything it didn't see stops the folder's delete.
 3. A local item with unsent changes is never overwritten or removed. The check and the change happen under one exclusive handle.
 4. Changed on both sides → both kept.
@@ -84,7 +84,7 @@ The rules, each with a test in `engine_test.go`:
 13. Versions are compared with `samePrint`: a checksum decides when both sides have one; times less than a second apart only match if one is a whole second (S3 lists milliseconds and answers whole seconds; `s3_test.go` runs rclone's real S3 backend).
 14. A listing taken before the engine changed the server is thrown away.
 15. A rename to `.tmp` in the same folder may be an editor's save; if nothing takes the original's place in 30 seconds it is renamed back.
-16. After refusing a move out of the drive, deletes of that item are refused for 30 seconds: refused the Recycle Bin, the shell deleted for good without asking (found by the `apps` end-to-end tests).
+16. **A delete request isn't a delete.** To recycle, the shell asks to delete, sends the same callback with `IS_UNDELETE`, then renames into `$Recycle.Bin` (for a folder: files are asked and taken back, folders only asked). Acting on the first request lost never-downloaded files, and whole folders, when the move was then refused. `deletes.go` only approves; it commits after 3 s if the item is really gone, and an undelete, a rename or a new item under the name cancels. Even `DELETE_COMPLETION` proves nothing.
 
 Known limits: a modified, partly downloaded file whose server copy changes stays unsent with an error; moving one file over another while the app is closed can leave records describing the wrong file (the content remains on the server under its old name); with the records lost, a downloaded file deleted on the server is uploaded again.
 

@@ -35,6 +35,7 @@ const (
 	fullPush     = 10 * time.Minute
 	answerWithin = 50 * time.Second // Windows gives up after a minute
 	confirmAfter = 10 * time.Second // before believing the server lost something
+	deleteAfter  = 3 * time.Second  // for Windows to take a delete back
 	fetchChunk   = 1 << 20
 	fetchAlign   = 4096
 )
@@ -146,9 +147,6 @@ type drive struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
-
-	// moves holds recently refused moves out of the drive.
-	moves refusals
 
 	mu      sync.Mutex
 	dirty   map[string]bool
@@ -269,7 +267,8 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 	drives[strings.ToUpper(actual)] = d
 	mu.Unlock()
 
-	d.wg.Add(2)
+	d.wg.Add(3)
+	go d.deleteLoop()
 	go d.pushLoop()
 	go d.pullLoop(remoteFs, time.Duration(v.Opt.DirCacheTime))
 
@@ -281,6 +280,10 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 			delete(drives, strings.ToUpper(actual))
 			mu.Unlock()
 			w.Close()
+			// Deletes that have happened here but not yet on the server.
+			flush, stopFlush := context.WithTimeout(context.Background(), 20*time.Second)
+			d.commitDeletes(flush, 0)
+			stopFlush()
 			cancel()
 			finished := make(chan struct{})
 			go func() { d.wg.Wait(); close(finished) }()
@@ -526,10 +529,8 @@ func (d *drive) handle(ev cfapi.Event) {
 	case cfapi.CallbackNotifyDelete:
 		go d.delete(ev, rel, inside)
 	case cfapi.CallbackNotifyDeleteCompletion:
-		if inside {
-			d.engine.Settled(rel)
-			d.changed(parentDir(rel), false)
-		}
+		// Not proof of anything: the shell completes deletes it then takes
+		// back. deleteLoop looks at what is really there.
 	case cfapi.CallbackNotifyRename:
 		go d.rename(ev, rel, inside)
 	case cfapi.CallbackNotifyRenameCompletion:
@@ -629,7 +630,7 @@ func status(err error) windows.NTStatus {
 		return windows.STATUS_SUCCESS
 	case errors.Is(err, engine.ErrBusy):
 		return windows.STATUS_CLOUD_FILE_IN_USE
-	case errors.Is(err, engine.ErrReadOnly), errors.Is(err, engine.ErrExists), errors.Is(err, engine.ErrRemoteChanged), errors.Is(err, errCopyInstead), errors.Is(err, errFallbackDelete):
+	case errors.Is(err, engine.ErrReadOnly), errors.Is(err, engine.ErrExists), errors.Is(err, engine.ErrRemoteChanged), errors.Is(err, errCopyInstead):
 		return windows.STATUS_CLOUD_FILE_ACCESS_DENIED
 	}
 	return windows.STATUS_CLOUD_FILE_UNSUCCESSFUL
@@ -659,16 +660,16 @@ func (d *drive) delete(ev cfapi.Event, rel string, inside bool) {
 		// understood: refuse rather than guess.
 		err = fmt.Errorf("unrecognised path %q", ev.Path)
 		d.cfg.Logf("delete refused: %v (drive folder %q)", err, d.folder.root)
-	case ev.Flags&cfapi.DeleteIsUndelete != 0 || d.folder.isOurs(rel):
+	case d.folder.isOurs(rel):
+	case ev.Flags&cfapi.DeleteIsUndelete != 0:
+		d.engine.Undelete(rel)
 	case rel == "":
 		err = errors.New("disconnect the drive in Enter Space Light instead of deleting its folder")
-	case d.moves.covers(rel, time.Now()):
-		err = errFallbackDelete
-		d.refused("delete", rel, err)
 	default:
 		ctx, cancel := context.WithTimeout(d.ctx, answerWithin)
 		defer cancel()
-		err = d.engine.Delete(ctx, rel, ev.Flags&cfapi.DeleteIsDirectory != 0)
+		// Only approval: the server changes when the item has gone.
+		err = d.engine.Deleting(ctx, rel, ev.Flags&cfapi.DeleteIsDirectory != 0)
 		if err != nil {
 			d.refused("delete", rel, err)
 		}
@@ -679,15 +680,40 @@ func (d *drive) delete(ev cfapi.Event, rel string, inside bool) {
 	}
 }
 
-var errCopyInstead = errors.New("some of it hasn't been downloaded to this PC, so it can't be moved or put in the Recycle Bin; copy it instead, or wait half a minute and delete it with Shift+Delete")
+func (d *drive) deleteLoop() {
+	defer d.wg.Done()
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-t.C:
+			if d.engine.DeletesPending() > 0 {
+				d.commitDeletes(d.ctx, deleteAfter)
+			}
+		}
+	}
+}
 
-var errFallbackDelete = errors.New("it was just refused a move to the Recycle Bin or out of the drive, so it isn't deleted for good; to delete it permanently, wait half a minute and try again")
+func (d *drive) commitDeletes(ctx context.Context, wait time.Duration) {
+	for rel, err := range d.engine.CommitDeletes(ctx, wait) {
+		// The server still has it, so it will show again.
+		d.refused("delete", rel, err)
+	}
+}
+
+var errCopyInstead = errors.New("some of it hasn't been downloaded to this PC, so it can't be moved or put in the Recycle Bin; copy it instead, or delete it with Shift+Delete")
 
 func (d *drive) rename(ev cfapi.Event, rel string, inside bool) {
 	to, toInside := d.folder.rel(ev.Target)
 	isDir := ev.Flags&cfapi.RenameIsDirectory != 0
 	ctx, cancel := context.WithTimeout(d.ctx, answerWithin)
 	defer cancel()
+	if inside && !d.folder.isOurs(rel) {
+		// Moving it, not deleting it.
+		d.engine.Undelete(rel)
+	}
 	var err error
 	switch {
 	case !inside && ev.Flags&cfapi.RenameSourceInScope != 0, inside && !toInside && ev.Flags&cfapi.RenameTargetInScope != 0:
@@ -702,9 +728,7 @@ func (d *drive) rename(ev cfapi.Event, rel string, inside bool) {
 	case toInside:
 		err = d.engine.Rename(ctx, rel, to, isDir)
 	default:
-		if err = d.moveOut(ctx, rel, isDir); err != nil {
-			d.moves.refused(rel, time.Now())
-		}
+		err = d.moveOut(ctx, rel, isDir)
 	}
 	if err != nil {
 		d.refused("move", rel, err)
