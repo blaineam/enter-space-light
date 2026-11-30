@@ -147,6 +147,9 @@ type drive struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	// moves holds recently refused moves out of the drive.
+	moves refusals
+
 	mu      sync.Mutex
 	dirty   map[string]bool
 	all     bool
@@ -620,7 +623,7 @@ func status(err error) windows.NTStatus {
 		return windows.STATUS_SUCCESS
 	case errors.Is(err, engine.ErrBusy):
 		return windows.STATUS_CLOUD_FILE_IN_USE
-	case errors.Is(err, engine.ErrReadOnly), errors.Is(err, engine.ErrExists), errors.Is(err, engine.ErrRemoteChanged), errors.Is(err, errCopyInstead):
+	case errors.Is(err, engine.ErrReadOnly), errors.Is(err, engine.ErrExists), errors.Is(err, engine.ErrRemoteChanged), errors.Is(err, errCopyInstead), errors.Is(err, errFallbackDelete):
 		return windows.STATUS_CLOUD_FILE_ACCESS_DENIED
 	}
 	return windows.STATUS_CLOUD_FILE_UNSUCCESSFUL
@@ -646,6 +649,9 @@ func (d *drive) delete(ev cfapi.Event, rel string, inside bool) {
 	case ev.Flags&cfapi.DeleteIsUndelete != 0 || d.folder.isOurs(rel):
 	case rel == "":
 		err = errors.New("disconnect the drive in Enter Space Light instead of deleting its folder")
+	case d.moves.covers(rel, time.Now()):
+		err = errFallbackDelete
+		d.refused("delete", rel, err)
 	default:
 		ctx, cancel := context.WithTimeout(d.ctx, answerWithin)
 		defer cancel()
@@ -659,7 +665,9 @@ func (d *drive) delete(ev cfapi.Event, rel string, inside bool) {
 	}
 }
 
-var errCopyInstead = errors.New("some of it hasn't been downloaded to this PC; copy it instead of moving it, or delete it with Shift+Delete")
+var errCopyInstead = errors.New("some of it hasn't been downloaded to this PC, so it can't be moved or put in the Recycle Bin; copy it instead, or wait half a minute and delete it with Shift+Delete")
+
+var errFallbackDelete = errors.New("it was just refused a move to the Recycle Bin or out of the drive, so it isn't deleted for good; to delete it permanently, wait half a minute and try again")
 
 func (d *drive) rename(ev cfapi.Event, rel string, inside bool) {
 	to, toInside := d.folder.rel(ev.Target)
@@ -680,7 +688,9 @@ func (d *drive) rename(ev cfapi.Event, rel string, inside bool) {
 	case toInside:
 		err = d.engine.Rename(ctx, rel, to, isDir)
 	default:
-		err = d.moveOut(ctx, rel, isDir)
+		if err = d.moveOut(ctx, rel, isDir); err != nil {
+			d.moves.refused(rel, time.Now())
+		}
 	}
 	if err != nil {
 		d.refused("move", rel, err)

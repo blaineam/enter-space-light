@@ -396,8 +396,50 @@ func recycleBinDeletes(t *testing.T, c *client.Client, home string, get func() s
 			t.Errorf("%s: sent to the Recycle Bin, but it isn't there", file)
 		}
 	}
+	if _, err := os.Stat(d.srv("online.txt")); err == nil {
+		// Refused above. Asking again after a pause, without the Recycle
+		// Bin, is a deliberate permanent delete and works.
+		time.Sleep(35 * time.Second)
+		run(t, "Remove-Item -LiteralPath "+q(d.at("online.txt"))+" -Force")
+		eventually(t, time.Minute, "the deliberate delete", func() bool {
+			_, err := os.Stat(d.srv("online.txt"))
+			return os.IsNotExist(err)
+		})
+	}
 	if _, err := os.Stat(d.srv("keep.txt")); err != nil {
 		t.Error("an untouched file disappeared")
+	}
+}
+
+// Recycling a folder that holds both downloaded and never-downloaded files:
+// whatever Windows does, every file must still be on the server or readable in
+// the Recycle Bin.
+func recycleBinFolder(t *testing.T, c *client.Client, home string, get func() status) {
+	files := map[string]string{
+		"album/seen.txt":        "folder recycle: this one was downloaded",
+		"album/unseen.txt":      "folder recycle: never downloaded at all",
+		"album/deeper/also.txt": "folder recycle: deeper and never downloaded",
+		"keep.txt":              "keep",
+	}
+	d := newAppDrive(t, c, home, get, "binwhole", filepath.Join(home, "mnt", "BinWhole"), files)
+	run(t, "Get-ChildItem -Recurse -LiteralPath "+q(d.root)+" | Out-Null; Get-Content -LiteralPath "+q(d.at("album/seen.txt"))+" | Out-Null")
+	out, err := ps(t, "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory("+q(d.at("album"))+", 'OnlyErrorDialogs', 'SendToRecycleBin')")
+	time.Sleep(25 * time.Second)
+	t.Logf("Recycle Bin delete of a folder: error=%v %s | server: %q", err, out, d.serverFiles())
+	for p, content := range files {
+		if b, err := os.ReadFile(d.srv(p)); err == nil && string(b) == content {
+			continue
+		}
+		list, _ := psTry(`$ErrorActionPreference='SilentlyContinue'; Get-ChildItem -Force -Recurse -File -LiteralPath 'C:\$Recycle.Bin' | Where-Object { $_.Length -eq `+itoa(len(content))+` } | ForEach-Object FullName`, time.Minute)
+		found := false
+		for _, f := range strings.Split(list, "\n") {
+			if got, err := psTry("Get-Content -Raw -LiteralPath "+q(strings.TrimSpace(f)), 45*time.Second); err == nil && got == content {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s is neither on the server nor readable in the Recycle Bin", p)
+		}
 	}
 }
 
@@ -523,6 +565,7 @@ func cloudApps(t *testing.T, c *client.Client, home string, get func() status) {
 		recycleBinDeletes(t, c, home, get, filepath.Join(home, "mnt", "Bin"), "binfolder")
 	})
 	t.Run("Recycle Bin on a drive letter", func(t *testing.T) { recycleBinDeletes(t, c, home, get, "", "binletter") })
+	t.Run("Recycle Bin on a whole folder", func(t *testing.T) { recycleBinFolder(t, c, home, get) })
 	t.Run("changes while disconnected", func(t *testing.T) { changesWhileDisconnected(t, c, home, get) })
 	t.Run("browsing during a slow upload", func(t *testing.T) { browsingDuringASlowUpload(t, c, home, get) })
 	t.Run("streaming reads", func(t *testing.T) { streamingReads(t, c, home, get) })

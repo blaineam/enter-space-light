@@ -84,6 +84,7 @@ The rules, each with a test in `engine_test.go`:
 13. Versions are compared with `samePrint`: a checksum decides when both sides have one; times less than a second apart only match if one is a whole second (S3 lists milliseconds and answers whole seconds; `s3_test.go` runs rclone's real S3 backend).
 14. A listing taken before the engine changed the server is thrown away.
 15. A rename to `.tmp` in the same folder may be an editor's save; if nothing takes the original's place in 30 seconds it is renamed back.
+16. After refusing a move out of the drive, deletes of that item are refused for 30 seconds: refused the Recycle Bin, the shell deleted for good without asking (found by the `apps` end-to-end tests).
 
 Known limits: a modified, partly downloaded file whose server copy changes stays unsent with an error; moving one file over another while the app is closed can leave records describing the wrong file (the content remains on the server under its old name); with the records lost, a downloaded file deleted on the server is uploaded again.
 

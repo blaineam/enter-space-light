@@ -43,7 +43,7 @@ With the built-in type:
 - Temporary and unfinished files (`.partial`, `.crdownload`, `desktop.ini`…) aren't uploaded, and a synced file can't be renamed to such a name. A rename to `.tmp` is allowed, because many programs save that way; if no new version takes the old name within 30 seconds, the file gets its old name back.
 - A downloaded file's changes can get stuck if it was only partly downloaded and the server's copy then changed. The app shows an error and leaves both alone.
 - Renaming or moving things in the drive's folder **while the app isn't running** may be undone when it starts, or leave a second copy.
-- Moving a file **out** of the drive, including to the Recycle Bin, needs its content on this PC. Copy it instead, or delete it with **Shift+Delete**.
+- Moving a file **out** of the drive, including to the Recycle Bin, needs its content on this PC. Otherwise it is refused and stays. Copy it instead; to delete it permanently, wait half a minute and use **Shift+Delete**. (Windows may try a permanent delete by itself when the Recycle Bin is refused, so the app blocks deletes of that item for 30 seconds.)
 - Online-only documents without a fixed size (such as Google Docs) aren't shown, and of two names differing only in capitals, one is shown.
 - Removing a drive, or uninstalling, removes the drive's folder but **keeps any file that was never uploaded**.
 
