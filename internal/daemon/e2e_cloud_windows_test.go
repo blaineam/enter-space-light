@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/blaineam/enter-space-light/internal/client"
+	"github.com/blaineam/enter-space-light/internal/paths"
 )
 
 // The built-in drive is used from other processes, as real programs use it:
@@ -107,6 +108,18 @@ func cloudDrive(t *testing.T, c *client.Client, home string, get func() status, 
 		root += `\`
 	}
 	t.Logf("drive at %s", root)
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		b, _ := os.ReadFile(paths.LogFile())
+		if len(b) > 12000 {
+			b = b[len(b)-12000:]
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			t.Log("log: " + line)
+		}
+	})
 	at := func(p string) string { return filepath.Join(root, filepath.FromSlash(p)) }
 	srv := func(p string) string { return filepath.Join(server, filepath.FromSlash(p)) }
 	serverHas := func(p, want string) {
