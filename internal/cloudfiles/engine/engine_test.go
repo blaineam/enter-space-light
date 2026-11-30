@@ -350,7 +350,7 @@ func TestStaleDownloadIsRefused(t *testing.T) {
 	r.open("")
 	r.put("a.txt", "a different length")
 	err := r.local.Download("a.txt")
-	if !errors.Is(err, engine.ErrRemoteChanged) {
+	if !errors.Is(err, engine.ErrStale) {
 		t.Fatalf("got %v", err)
 	}
 }

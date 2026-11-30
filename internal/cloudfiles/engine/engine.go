@@ -20,6 +20,7 @@ import (
 
 // Errors that refuse a user's delete or rename.
 var (
+	ErrStale         = errors.New("the server has a newer version; try again in a moment")
 	ErrReadOnly      = errors.New("this drive is read-only")
 	ErrRemoteChanged = errors.New("it was changed on the server; look again before removing it")
 	ErrNotEmpty      = errors.New("the folder on the server still has items in it")
@@ -1002,7 +1003,7 @@ func (e *Engine) Fetch(ctx context.Context, rel string, offset, length int64, al
 	if known && rec.Print != e.print(ctx, obj) {
 		// The placeholder describes another version; mixing them would
 		// corrupt the file.
-		return ErrRemoteChanged
+		return ErrStale
 	}
 	size := obj.Size()
 	start := offset - offset%int64(align)

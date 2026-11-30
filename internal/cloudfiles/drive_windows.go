@@ -538,6 +538,10 @@ func (d *drive) fetch(ctx context.Context, ev cfapi.Event, rel string, inside bo
 		return
 	}
 	d.cfg.Logf("download %q: %v", rel, err)
+	// Most often it changed on the server: show the new version now.
+	d.mu.Lock()
+	d.pulls[parentDir(rel)] = true
+	d.mu.Unlock()
 	if left := ev.Offset + ev.Length - pos; left > 0 {
 		if err := cfapi.FailTransfer(ev.Request, pos, left, windows.STATUS_CLOUD_FILE_UNSUCCESSFUL); err != nil {
 			d.cfg.Logf("download %q: %v", rel, err)
@@ -557,7 +561,7 @@ func (d *drive) populate(ev cfapi.Event, rel string, inside bool) {
 		shown, err = d.engine.Populate(ctx, rel)
 	}
 	if err != nil {
-		d.cfg.Logf("open folder %q: %v", rel, err)
+		d.cfg.Logf("open folder %q (%q, drive folder %q): %v", rel, ev.Path, d.folder.root, err)
 		_, _ = cfapi.TransferPlaceholders(ev.Request, nil, windows.STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE)
 		return
 	}
@@ -746,12 +750,31 @@ func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 		return nil, os.RemoveAll(stateDir)
 	}
 	f := newFolder(longName(o.Root))
+	// Windows only lets a placeholder folder be read while its provider is
+	// connected, so be one that lists nothing and agrees to everything.
+	conn, err := cfapi.Connect(f.root, func(ev cfapi.Event) {
+		go func() {
+			switch ev.Type {
+			case cfapi.CallbackFetchPlaceholders:
+				_, _ = cfapi.TransferPlaceholders(ev.Request, nil, windows.STATUS_SUCCESS)
+			case cfapi.CallbackFetchData:
+				_ = cfapi.FailTransfer(ev.Request, ev.Offset, ev.Length, windows.STATUS_CLOUD_FILE_UNSUCCESSFUL)
+			case cfapi.CallbackNotifyDelete:
+				_ = cfapi.AckDelete(ev.Request, windows.STATUS_SUCCESS)
+			case cfapi.CallbackNotifyRename:
+				_ = cfapi.AckRename(ev.Request, windows.STATUS_SUCCESS)
+			}
+		}()
+	})
+	if err != nil {
+		cfg.Logf("clearing %s: %v", f.root, err)
+	}
 	var clear func(dir string)
 	clear = func(dir string) {
 		entries, lerr := f.List(dir)
 		if lerr != nil {
-			// A folder that was never opened can't be listed while
-			// disconnected; there is nothing of the user's in it.
+			cfg.Logf("clearing %q: %v", dir, lerr)
+			kept = append(kept, dir)
 			return
 		}
 		for _, e := range entries {
@@ -760,7 +783,10 @@ func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 			case e.Dir:
 				clear(rel)
 				if e.State != engine.StateNew {
-					_ = f.Evict(rel) // only if empty
+					// Only if empty.
+					if everr := f.Evict(rel); everr != nil && !errors.Is(everr, engine.ErrChanged) {
+						cfg.Logf("clearing %q: %v", rel, everr)
+					}
 				}
 			case e.State == engine.StateSynced:
 				if everr := f.Evict(rel); everr != nil {
@@ -772,6 +798,11 @@ func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 		}
 	}
 	clear("")
+	if conn != nil {
+		if cerr := conn.Close(); cerr != nil {
+			cfg.Logf("clearing %s: %v", f.root, cerr)
+		}
+	}
 	removeFromExplorer(o.Root)
 	if err := cfapi.Unregister(o.Root); err != nil {
 		return kept, err
@@ -781,7 +812,13 @@ func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 		return kept, os.RemoveAll(stateDir)
 	}
 	if err := os.Remove(o.Root); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return kept, err
+		// Say what is there; it stays.
+		if left, lerr := os.ReadDir(o.Root); lerr == nil {
+			for _, e := range left {
+				kept = append(kept, e.Name())
+			}
+		}
+		return kept, errors.Join(err, os.RemoveAll(stateDir))
 	}
 	return nil, os.RemoveAll(stateDir)
 }
