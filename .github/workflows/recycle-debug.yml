@@ -1,0 +1,22 @@
+name: recycle debug
+on:
+  push:
+    branches: [windows-cloudfiles]
+permissions:
+  contents: read
+concurrency:
+  group: recycle-debug
+  cancel-in-progress: true
+jobs:
+  recycle:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - shell: pwsh
+        env:
+          ESL_E2E_APPS: "1"
+          CGO_ENABLED: "0"
+        run: go test -tags e2e,cmount -count=1 -timeout 15m -run "TestE2E/apps/Recycle" -v ./internal/daemon

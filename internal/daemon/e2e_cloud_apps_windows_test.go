@@ -73,13 +73,17 @@ func newAppDrive(t *testing.T, c *client.Client, home string, get func() status,
 	if len(d.root) == 2 {
 		d.root += `\`
 	}
+	logged, _ := os.ReadFile(paths.LogFile())
 	t.Cleanup(func() {
 		if t.Failed() {
+			// This drive's part of the log.
 			b, _ := os.ReadFile(paths.LogFile())
-			if len(b) > 12000 {
-				b = b[len(b)-12000:]
+			if len(b) > len(logged) {
+				b = b[len(logged):]
 			}
-			t.Log("app log:\n" + string(b))
+			for _, line := range strings.Split(string(b), "\n") {
+				t.Log("applog " + line)
+			}
 		}
 		_ = c.Do(http.MethodDelete, "/api/mounts/"+m.ID, nil, nil)
 		time.Sleep(3 * time.Second)

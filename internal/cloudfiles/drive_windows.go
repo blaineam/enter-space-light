@@ -484,6 +484,12 @@ func encodePath(p string) string {
 func (d *drive) handle(ev cfapi.Event) {
 	rel, inside := d.folder.rel(ev.Path)
 	switch ev.Type {
+	case cfapi.CallbackNotifyDelete, cfapi.CallbackNotifyDeleteCompletion, cfapi.CallbackNotifyRename, cfapi.CallbackNotifyRenameCompletion:
+		// What was asked of the server's files, for working out afterwards
+		// what happened to one.
+		d.cfg.Logf("windows: callback %d %q flags=%#x target=%q", ev.Type, ev.Path, ev.Flags, ev.Target)
+	}
+	switch ev.Type {
 	case cfapi.CallbackFetchData:
 		ctx, cancel := context.WithCancel(d.ctx)
 		d.mu.Lock()
@@ -629,6 +635,13 @@ func status(err error) windows.NTStatus {
 	return windows.STATUS_CLOUD_FILE_UNSUCCESSFUL
 }
 
+func answer(err error) string {
+	if err == nil {
+		return "allowed"
+	}
+	return "refused: " + err.Error()
+}
+
 func (d *drive) refused(what, rel string, err error) {
 	d.cfg.Logf("%s %q refused: %v", what, rel, err)
 	d.cfg.Notify("Couldn't "+what+" "+path.Base(rel), err.Error())
@@ -660,6 +673,7 @@ func (d *drive) delete(ev cfapi.Event, rel string, inside bool) {
 			d.refused("delete", rel, err)
 		}
 	}
+	d.cfg.Logf("delete %q: %s", rel, answer(err))
 	if aerr := cfapi.AckDelete(ev.Request, status(err)); aerr != nil {
 		d.cfg.Logf("delete %q: %v", rel, aerr)
 	}
@@ -695,6 +709,7 @@ func (d *drive) rename(ev cfapi.Event, rel string, inside bool) {
 	if err != nil {
 		d.refused("move", rel, err)
 	}
+	d.cfg.Logf("move %q → %q: %s", rel, to, answer(err))
 	if aerr := cfapi.AckRename(ev.Request, status(err)); aerr != nil {
 		d.cfg.Logf("move %q: %v", rel, aerr)
 	}
@@ -736,6 +751,7 @@ func (d *drive) moveOut(ctx context.Context, rel string, isDir bool) error {
 		return err
 	}
 	for i, item := range items {
+		d.cfg.Logf("moved out: removing %q from the server", item)
 		if err := d.engine.Delete(ctx, item, dirs[i]); err != nil {
 			return err
 		}
