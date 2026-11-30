@@ -34,6 +34,7 @@ const (
 	retryMax     = 2 * time.Minute
 	fullPush     = 10 * time.Minute
 	answerWithin = 50 * time.Second // Windows gives up after a minute
+	confirmAfter = 10 * time.Second // before believing the server lost something
 	fetchChunk   = 1 << 20
 	fetchAlign   = 4096
 )
@@ -131,6 +132,12 @@ func isLetter(s string) bool {
 	return len(s) == 2 && s[1] == ':'
 }
 
+// fetching is one download in progress.
+type fetching struct {
+	offset, length int64
+	cancel         context.CancelFunc
+}
+
 type drive struct {
 	folder *folder
 	engine *engine.Engine
@@ -144,7 +151,7 @@ type drive struct {
 	dirty   map[string]bool
 	all     bool
 	pulls   map[string]bool
-	fetches map[int64]map[int]context.CancelFunc
+	fetches map[int64]map[int]fetching
 	nextID  int
 	kick    chan struct{}
 	pullNow chan struct{}
@@ -174,10 +181,18 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 	if err := Supported(root); err != nil {
 		return nil, nil, "", err
 	}
+	// A copy of the remote that takes file times from listings where reading
+	// our own is slow (S3): the engine needs a time for every version.
+	serverTimes, ci := rfs.AddConfig(context.Background())
+	ci.UseServerModTime = true
+	remoteFs, err := rfs.NewFs(serverTimes, rfs.ConfigStringFull(v.Fs()))
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("opening the remote: %w", err)
+	}
 	// Fail now, with a real reason, if the remote can't be listed.
 	ctx, cancel := context.WithCancel(context.Background())
 	listCtx, listCancel := context.WithTimeout(ctx, time.Minute)
-	_, err := remoteFs.List(listCtx, "")
+	_, err = remoteFs.List(listCtx, "")
 	listCancel()
 	if err != nil {
 		cancel()
@@ -215,12 +230,12 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 	f := newFolder(root)
 	d := &drive{
 		folder: f, cfg: cfg, ctx: ctx, cancel: cancel,
-		dirty: map[string]bool{}, pulls: map[string]bool{}, fetches: map[int64]map[int]context.CancelFunc{},
+		dirty: map[string]bool{}, pulls: map[string]bool{}, fetches: map[int64]map[int]fetching{},
 		kick: make(chan struct{}, 1), pullNow: make(chan struct{}, 1),
 	}
 	d.engine = engine.New(engine.Config{
 		Fs: remoteFs, Local: f, Store: store, ReadOnly: v.Opt.ReadOnly,
-		Encoding: encoder.OS, Settle: settle, Device: host, Logf: cfg.Logf,
+		Encoding: encoder.OS, Settle: settle, ConfirmAfter: confirmAfter, Device: host, Logf: cfg.Logf,
 	})
 	if d.conn, err = cfapi.Connect(root, d.handle); err != nil {
 		cancel()
@@ -404,6 +419,9 @@ func (d *drive) pullLoop(f rfs.Fs, interval time.Duration) {
 		}, every)
 		interval = 15 * time.Minute // a backstop
 	}
+	if err := d.engine.Reopen(); err != nil {
+		d.cfg.Logf("reopening %s: %v", d.folder.root, err)
+	}
 	t := time.NewTimer(5 * time.Second)
 	defer t.Stop()
 	for {
@@ -469,9 +487,9 @@ func (d *drive) handle(ev cfapi.Event) {
 		d.nextID++
 		id := d.nextID
 		if d.fetches[ev.Key()] == nil {
-			d.fetches[ev.Key()] = map[int]context.CancelFunc{}
+			d.fetches[ev.Key()] = map[int]fetching{}
 		}
-		d.fetches[ev.Key()][id] = cancel
+		d.fetches[ev.Key()][id] = fetching{offset: ev.Offset, length: ev.Length, cancel: cancel}
 		d.mu.Unlock()
 		go func() {
 			defer func() {
@@ -487,8 +505,11 @@ func (d *drive) handle(ev cfapi.Event) {
 		}()
 	case cfapi.CallbackCancelFetchData:
 		d.mu.Lock()
-		for _, cancel := range d.fetches[ev.Key()] {
-			cancel()
+		for _, f := range d.fetches[ev.Key()] {
+			// Only the ranges Windows no longer wants.
+			if f.offset < ev.Offset+ev.Length && ev.Offset < f.offset+f.length {
+				f.cancel()
+			}
 		}
 		d.mu.Unlock()
 	case cfapi.CallbackFetchPlaceholders:
@@ -566,6 +587,11 @@ func (d *drive) populate(ev cfapi.Event, rel string, inside bool) {
 		_, _ = cfapi.TransferPlaceholders(ev.Request, nil, windows.STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE)
 		return
 	}
+	if err := d.engine.MarkOpened(rel); err != nil {
+		d.cfg.Logf("open folder %q: %v", rel, err)
+		_, _ = cfapi.TransferPlaceholders(ev.Request, nil, windows.STATUS_CLOUD_FILE_UNSUCCESSFUL)
+		return
+	}
 	items := make([]cfapi.Item, len(shown))
 	for i, p := range shown {
 		items[i] = toItem(p)
@@ -612,7 +638,12 @@ func (d *drive) refused(what, rel string, err error) {
 func (d *drive) delete(ev cfapi.Event, rel string, inside bool) {
 	var err error
 	switch {
-	case !inside || ev.Flags&cfapi.DeleteIsUndelete != 0 || d.folder.isOurs(rel):
+	case !inside:
+		// Windows only asks about this drive, so the path wasn't
+		// understood: refuse rather than guess.
+		err = fmt.Errorf("unrecognised path %q", ev.Path)
+		d.cfg.Logf("delete refused: %v (drive folder %q)", err, d.folder.root)
+	case ev.Flags&cfapi.DeleteIsUndelete != 0 || d.folder.isOurs(rel):
 	case rel == "":
 		err = errors.New("disconnect the drive in Enter Space Light instead of deleting its folder")
 	default:
@@ -637,6 +668,11 @@ func (d *drive) rename(ev cfapi.Event, rel string, inside bool) {
 	defer cancel()
 	var err error
 	switch {
+	case !inside && ev.Flags&cfapi.RenameSourceInScope != 0, inside && !toInside && ev.Flags&cfapi.RenameTargetInScope != 0:
+		// Windows says it is in the drive but the path wasn't understood.
+		// Guessing "moved out" would delete from the server.
+		err = fmt.Errorf("unrecognised path %q → %q", ev.Path, ev.Target)
+		d.cfg.Logf("move refused: %v (drive folder %q)", err, d.folder.root)
 	case !inside: // moved in from outside: the next push uploads it
 	case d.folder.isOurs(rel):
 	case rel == "":
@@ -738,7 +774,9 @@ func Remove(driveID string) (kept []string, err error) {
 	mu.Unlock()
 	for dir, o := range owned(cfg.StateDir, driveID) {
 		k, e := cleanup(cfg, dir, o)
-		kept = append(kept, k...)
+		for _, rel := range k {
+			kept = append(kept, filepath.Join(o.Root, rel))
+		}
 		if e != nil && err == nil {
 			err = e
 		}
@@ -746,11 +784,30 @@ func Remove(driveID string) (kept []string, err error) {
 	return kept, err
 }
 
+func connected(root string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	for _, d := range drives {
+		if strings.EqualFold(d.folder.root, root) {
+			return true
+		}
+	}
+	return false
+}
+
 func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 	if _, err := os.Stat(o.Root); errors.Is(err, os.ErrNotExist) {
 		return nil, os.RemoveAll(stateDir)
 	}
 	f := newFolder(longName(o.Root))
+	if connected(f.root) {
+		return nil, fmt.Errorf("%s is still connected", f.root)
+	}
+	// The records say what the server is known to have.
+	store, err := engine.OpenStore(filepath.Join(stateDir, itemsFile))
+	if err != nil {
+		return nil, err
+	}
 	// Windows only lets a placeholder folder be read while its provider is
 	// connected, so be one that lists nothing and agrees to everything.
 	conn, err := cfapi.Connect(f.root, func(ev cfapi.Event) {
@@ -768,7 +825,9 @@ func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 		}()
 	})
 	if err != nil {
-		cfg.Logf("clearing %s: %v", f.root, err)
+		// Someone else is serving it, or Windows can't say what's inside:
+		// leave it all alone.
+		return nil, fmt.Errorf("clearing %s: %w", f.root, err)
 	}
 	var clear func(dir string)
 	clear = func(dir string) {
@@ -789,7 +848,7 @@ func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 						cfg.Logf("clearing %q: %v", rel, everr)
 					}
 				}
-			case e.State == engine.StateSynced:
+			case e.State == engine.StateSynced && removable(store, rel, e):
 				if everr := f.Evict(rel); everr != nil {
 					kept = append(kept, rel)
 				}
@@ -799,10 +858,8 @@ func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 		}
 	}
 	clear("")
-	if conn != nil {
-		if cerr := conn.Close(); cerr != nil {
-			cfg.Logf("clearing %s: %v", f.root, cerr)
-		}
+	if cerr := conn.Close(); cerr != nil {
+		cfg.Logf("clearing %s: %v", f.root, cerr)
 	}
 	removeFromExplorer(o.Root)
 	if err := cfapi.Unregister(o.Root); err != nil {
@@ -822,4 +879,15 @@ func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 		return kept, errors.Join(err, os.RemoveAll(stateDir))
 	}
 	return nil, os.RemoveAll(stateDir)
+}
+
+// removable: a placeholder with no content loses nothing by going. A
+// downloaded copy only goes if the records confirm the server has that file;
+// "in sync" alone doesn't (after a half-finished move out, say).
+func removable(store *engine.Store, rel string, e engine.Entry) bool {
+	if !e.HasData {
+		return true
+	}
+	_, known := store.Get(rel)
+	return known
 }

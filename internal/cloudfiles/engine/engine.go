@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -51,6 +52,10 @@ type Config struct {
 	Encoding encoder.MultiEncoder
 	// Settle is how long a file must be left alone before it is uploaded.
 	Settle time.Duration
+	// ConfirmAfter is how long, besides a second listing, before something
+	// missing from the server is believed gone: some servers take a moment
+	// to show what was just written.
+	ConfirmAfter time.Duration
 	// Device names this computer in the names of conflict copies.
 	Device string
 	Logf   func(format string, args ...any)
@@ -60,19 +65,52 @@ type Config struct {
 // Engine syncs one folder with one remote.
 type Engine struct {
 	c Config
-	// mu serialises listings and their results with deletes and renames. It
-	// is never held while a file is transferred; claims cover that.
-	mu      sync.Mutex
-	claims  *claims
-	pushMu  sync.Mutex     // one push pass at a time
-	missing map[string]int // consecutive good listings an item was absent from
-	failed  map[string]string
-	skipped map[string]bool
+	// mu orders deletes, renames and the applying of listings. It is never
+	// held while listing or transferring, and waiting for it can give up.
+	mu     chan struct{}
+	claims *claims
+	pushMu sync.Mutex // one push pass at a time
+	// gen counts changes made to the server. A listing taken before one is
+	// out of date and is thrown away.
+	gen     atomic.Uint64
+	missing map[string]miss
 	pending atomic.Int32
 	// again is set when something was left for later.
 	again atomic.Bool
 
-	failMu sync.Mutex
+	failMu   sync.Mutex // guards the three maps below
+	failed   map[string]string
+	skipped  map[string]bool
+	rejected map[string]Stamp
+}
+
+type miss struct {
+	count int
+	since time.Time
+}
+
+func (e *Engine) lock(ctx context.Context) error {
+	select {
+	case e.mu <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ErrBusy
+	}
+}
+
+func (e *Engine) unlock() { <-e.mu }
+
+func (e *Engine) reject(rel string, s Stamp) {
+	e.failMu.Lock()
+	defer e.failMu.Unlock()
+	e.rejected[rel] = s
+}
+
+func (e *Engine) wasRejected(rel string, s Stamp) bool {
+	e.failMu.Lock()
+	defer e.failMu.Unlock()
+	old, ok := e.rejected[rel]
+	return ok && old == s
 }
 
 // New builds an engine.
@@ -86,7 +124,8 @@ func New(c Config) *Engine {
 	if c.Device == "" {
 		c.Device = "this computer"
 	}
-	return &Engine{c: c, missing: map[string]int{}, claims: newClaims(), failed: map[string]string{}, skipped: map[string]bool{}}
+	return &Engine{c: c, mu: make(chan struct{}, 1), claims: newClaims(), missing: map[string]miss{},
+		failed: map[string]string{}, skipped: map[string]bool{}, rejected: map[string]Stamp{}}
 }
 
 // ---- names ----
@@ -121,20 +160,25 @@ func (e *Engine) remotePath(rel string) string {
 }
 
 // Ignored reports names that are never uploaded: editors' scratch files, what
-// Windows scatters around, and Enter Space's own records.
-func Ignored(name string) bool {
+// Windows scatters around, and Enter Space's own records. Folders are only
+// ignored by exact name: one called "old.tmp" is a folder like any other.
+func Ignored(name string, dir bool) bool {
 	l := strings.ToLower(name)
-	switch l {
-	case "desktop.ini", "thumbs.db", ".ds_store", ".enterspace", "$recycle.bin", "system volume information":
+	if dir {
+		return l == ".enterspace" || l == "$recycle.bin" || l == "system volume information"
+	}
+	if junk(l) || l == ".enterspace" {
 		return true
 	}
 	if strings.HasPrefix(l, "~$") || strings.HasPrefix(l, ".~lock.") || strings.HasSuffix(l, partSuffix) {
 		return true
 	}
-	if strings.HasPrefix(l, "~") && strings.HasSuffix(l, ".tmp") {
-		return true
-	}
 	return strings.HasSuffix(l, ".tmp") || strings.HasSuffix(l, ".crdownload") || strings.HasSuffix(l, ".partial")
+}
+
+// junk is clutter that file managers recreate, not anyone's work.
+func junk(lower string) bool {
+	return lower == "desktop.ini" || lower == "thumbs.db" || lower == ".ds_store"
 }
 
 // ---- status ----
@@ -189,10 +233,6 @@ func (r remoteItem) placeholder() Placeholder {
 	return Placeholder{Name: r.name, Dir: r.dir, Size: r.size, ModTime: r.mod}
 }
 
-func (e *Engine) print(ctx context.Context, o fs.Object) string {
-	return fs.Fingerprint(ctx, o, true)
-}
-
 func (e *Engine) skip(rel, why string) {
 	e.failMu.Lock()
 	defer e.failMu.Unlock()
@@ -212,7 +252,8 @@ func (e *Engine) list(ctx context.Context, dir string) (map[string]remoteItem, e
 	for _, en := range entries {
 		base := path.Base(en.Remote())
 		name := e.c.Encoding.FromStandardName(base)
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || Ignored(name) {
+		_, isDir := en.(fs.Directory)
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || Ignored(name, isDir) {
 			continue
 		}
 		it := remoteItem{name: name, mod: en.ModTime(ctx)}
@@ -230,9 +271,13 @@ func (e *Engine) list(ctx context.Context, dir string) (map[string]remoteItem, e
 		}
 		k := fold(name)
 		if prev, dup := out[k]; dup {
-			// Keep the same one every time, whatever order they come in.
+			// Stay with the one this computer already has: switching
+			// would aim its deletes and edits at the other file. Failing
+			// that, the same one every time, whatever order they come in.
 			e.skip(join(dir, name), "differs only in capital letters from another item")
-			if prev.name <= it.name {
+			_, havePrev := e.c.Store.Get(join(dir, prev.name))
+			_, haveThis := e.c.Store.Get(join(dir, it.name))
+			if havePrev && !haveThis || havePrev == haveThis && prev.name <= it.name {
 				continue
 			}
 		}
@@ -290,13 +335,31 @@ func (e *Engine) Populated(dir string, shown []Placeholder) {
 
 // Pull brings one folder up to date with the remote.
 func (e *Engine) Pull(ctx context.Context, dir string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	err := e.pull(ctx, dir)
-	if serr := e.c.Store.Save(); err == nil {
-		err = serr
+	for range 4 {
+		gen := e.gen.Load()
+		items, err := e.list(ctx, dir)
+		if err != nil {
+			// Including "folder not found": the parent's listing decides
+			// whether a folder is gone. For the root it usually means the
+			// remote is unavailable.
+			return fmt.Errorf("listing %q: %w", dir, err)
+		}
+		if err := e.lock(ctx); err != nil {
+			return err
+		}
+		if e.gen.Load() != gen {
+			e.unlock()
+			continue
+		}
+		err = e.apply(ctx, dir, items)
+		if serr := e.c.Store.Save(); err == nil {
+			err = serr
+		}
+		e.unlock()
+		return err
 	}
-	return err
+	e.again.Store(true) // busy: next time
+	return nil
 }
 
 // PullAll refreshes every folder that has been opened, parents first.
@@ -324,14 +387,8 @@ func (e *Engine) PullAll(ctx context.Context) error {
 	return first
 }
 
-func (e *Engine) pull(ctx context.Context, dir string) error {
-	items, err := e.list(ctx, dir)
-	if err != nil {
-		// Including "folder not found": the parent's listing decides whether
-		// a folder is gone. For the root it usually means the remote is
-		// unavailable.
-		return fmt.Errorf("listing %q: %w", dir, err)
-	}
+// apply brings a folder in line with a listing of it.
+func (e *Engine) apply(ctx context.Context, dir string, items map[string]remoteItem) error {
 	local, err := e.c.Local.List(dir)
 	if err != nil {
 		return err
@@ -376,28 +433,10 @@ func (e *Engine) pull(ctx context.Context, dir string) error {
 			e.result(rel, err)
 		}
 	}
-
-	if len(create) > 0 {
-		ps := make([]Placeholder, len(create))
-		for i, it := range create {
-			ps[i] = it.placeholder()
-		}
-		if err := e.c.Local.Create(dir, ps); err != nil {
-			return err
-		}
-		for _, it := range create {
-			rel := join(dir, it.name)
-			delete(e.missing, rel)
-			if it.dir {
-				e.c.Store.Put(rel, Record{Dir: true})
-			} else {
-				e.c.Store.Put(rel, Record{Print: e.print(ctx, it.obj)})
-			}
-		}
-	}
+	e.create(ctx, dir, create)
 
 	for k, l := range byName {
-		if _, ok := items[k]; ok || Ignored(l.Name) {
+		if _, ok := items[k]; ok || Ignored(l.Name, l.Dir) {
 			continue
 		}
 		rel := join(dir, l.Name)
@@ -410,66 +449,133 @@ func (e *Engine) pull(ctx context.Context, dir string) error {
 		if !known || l.State != StateSynced || rec.Dir != l.Dir {
 			continue
 		}
-		e.missing[rel]++
-		if e.missing[rel] < 2 {
+		m := e.missing[rel]
+		if m.count == 0 {
+			m.since = e.c.Now()
+		}
+		m.count++
+		e.missing[rel] = m
+		if m.count < 2 || e.c.Now().Sub(m.since) < e.c.ConfirmAfter {
 			e.again.Store(true)
 			continue
 		}
 		if l.Dir {
 			e.evictTree(rel)
-		} else {
-			err := e.c.Local.Evict(rel)
-			if err == nil {
-				e.c.Store.Forget(rel)
-				delete(e.missing, rel)
-			}
-			e.result(rel, err)
+			continue
 		}
+		// Ask for it by name too before believing it has gone.
+		if _, err := e.c.Fs.NewObject(ctx, e.remotePath(rel)); !errors.Is(err, fs.ErrorObjectNotFound) && !errors.Is(err, fs.ErrorDirNotFound) {
+			e.again.Store(true)
+			continue
+		}
+		err := e.c.Local.Evict(rel)
+		if err == nil {
+			e.c.Store.Forget(rel)
+			delete(e.missing, rel)
+		}
+		e.result(rel, err)
 	}
 	return nil
 }
 
+// create adds placeholders and records the ones that now exist. One name the
+// folder can't hold must not stop the others.
+func (e *Engine) create(ctx context.Context, dir string, create []remoteItem) {
+	if len(create) == 0 {
+		return
+	}
+	made := func(it remoteItem) {
+		rel := join(dir, it.name)
+		delete(e.missing, rel)
+		if it.dir {
+			e.c.Store.Put(rel, Record{Dir: true})
+		} else {
+			e.c.Store.Put(rel, Record{Print: e.print(ctx, it.obj)})
+		}
+	}
+	ps := make([]Placeholder, len(create))
+	for i, it := range create {
+		ps[i] = it.placeholder()
+	}
+	if e.c.Local.Create(dir, ps) == nil {
+		for _, it := range create {
+			made(it)
+		}
+		return
+	}
+	for i, it := range create {
+		err := e.c.Local.Create(dir, ps[i:i+1])
+		if err == nil {
+			made(it)
+		}
+		e.result(join(dir, it.name), err)
+	}
+}
+
 // evictTree removes a folder the server no longer has, keeping anything that
-// hasn't been uploaded. If something is kept, the folder's record is dropped
-// so Push puts the folder (and what is kept) back on the server.
+// hasn't been uploaded. Records are only dropped for what was removed: one
+// dropped early would make a file that was merely in use look new, and it
+// would be sent back.
 func (e *Engine) evictTree(dir string) {
 	// Object stores have no real folders: an empty one made here is simply
 	// not listed, and must not be removed for that.
 	emptyOK := !e.c.Fs.Features().CanHaveEmptyDirectories
-	if r, ok := e.c.Store.Get(dir); ok && r.Listed {
-		children, err := e.c.Local.List(dir)
-		if err != nil {
+	rec, _ := e.c.Store.Get(dir)
+	var children []Entry
+	if rec.Listed {
+		var err error
+		if children, err = e.c.Local.List(dir); err != nil {
 			e.result(dir, err)
 			return
 		}
-		if len(children) == 0 && emptyOK {
-			delete(e.missing, dir)
-			return
-		}
-		for _, c := range children {
-			rel := join(dir, c.Name)
-			_, known := e.c.Store.Get(rel)
-			if !known || c.State != StateSynced {
-				continue
-			}
-			if c.Dir {
-				e.evictTree(rel)
-			} else if err := e.c.Local.Evict(rel); err == nil {
-				e.c.Store.Forget(rel)
-			}
-		}
-	} else if emptyOK {
+	}
+	if len(children) == 0 && emptyOK {
 		delete(e.missing, dir)
 		return
 	}
-	err := e.c.Local.Evict(dir)
-	delete(e.missing, dir)
-	if err == nil {
-		e.c.Store.Forget(dir)
-		return
+	unsent, waiting := false, false
+	for _, c := range children {
+		rel := join(dir, c.Name)
+		_, known := e.c.Store.Get(rel)
+		switch {
+		case !known || c.State != StateSynced:
+			unsent = true
+		case e.leaveAlone(rel):
+			waiting = true
+		case c.Dir:
+			e.evictTree(rel)
+			if _, still, _ := e.c.Local.Stat(rel); still {
+				if _, known := e.c.Store.Get(rel); known {
+					waiting = true
+				} else {
+					unsent = true
+				}
+			}
+		default:
+			if err := e.c.Local.Evict(rel); err == nil {
+				e.c.Store.Forget(rel)
+				delete(e.missing, rel)
+			} else {
+				waiting = true
+			}
+		}
 	}
-	e.c.Logf("keeping %q: it has files that haven't been uploaded", dir)
-	e.c.Store.Forget(dir)
+	if !unsent && !waiting {
+		err := e.c.Local.Evict(dir)
+		if err == nil {
+			e.c.Store.Forget(dir)
+			delete(e.missing, dir)
+			return
+		}
+		unsent = errors.Is(err, ErrChanged)
+	}
+	if unsent {
+		// Push puts the folder, and what hasn't been sent, back on the
+		// server.
+		e.c.Logf("keeping %q: it has files that haven't been uploaded", dir)
+		e.c.Store.Drop(dir)
+		delete(e.missing, dir)
+	}
 	e.again.Store(true)
 }
 
@@ -514,7 +620,7 @@ func (e *Engine) push(ctx context.Context, dir string, deep bool) error {
 			return ctx.Err()
 		}
 		rel := join(dir, l.Name)
-		if Ignored(l.Name) {
+		if Ignored(l.Name, l.Dir) {
 			continue
 		}
 		if e.claims.isHeld(e.c.Now(), rel) {
@@ -529,18 +635,18 @@ func (e *Engine) push(ctx context.Context, dir string, deep bool) error {
 					continue
 				}
 				e.result(rel, nil)
-				rec, _ = e.c.Store.Get(rel)
 			}
+			rec, _ = e.c.Store.Get(rel)
 			// A folder never opened has nothing of ours in it, and listing
 			// it would download its listing. A new one is always walked.
 			if l.State == StateNew || deep && rec.Listed {
-				if err := e.push(ctx, rel, true); err != nil {
+				if err := e.push(ctx, rel, true); err != nil && !errors.Is(err, os.ErrNotExist) {
 					e.result(rel, err)
 				}
 			}
 			continue
 		}
-		if l.State == StateSynced && l.Pin == PinDefault && (known || !l.OnDisk) {
+		if l.State == StateSynced && l.Pin == PinDefault && known {
 			continue
 		}
 		err := e.claimed(ctx, rel, func() error { return e.pushItem(ctx, rel) })
@@ -568,30 +674,62 @@ func (e *Engine) pushItem(ctx context.Context, rel string) error {
 	if err != nil || !ok || l.Dir || e.claims.isHeld(e.c.Now(), rel) {
 		return err
 	}
-	e.applyPin(rel, l)
-	if e.c.ReadOnly {
-		return nil
-	}
 	rec, known := e.c.Store.Get(rel)
-	// A synced file the records don't know was renamed while we weren't
-	// running, or the records were lost. Without its content here there is
-	// nothing to upload.
-	if l.State == StateSynced && (known || !l.OnDisk) {
+	// Without a record there's no knowing the server has this version, so
+	// its local copy is never released.
+	if err := e.applyPin(rel, l, known); err != nil {
+		return err
+	}
+	if l.State == StateSynced {
+		if known {
+			return nil
+		}
+		// In sync but unknown: renamed while we weren't running, or the
+		// records were lost.
+		if !l.HasData {
+			return e.dropIfNowhere(ctx, rel)
+		}
+		if !l.OnDisk {
+			return nil
+		}
+	}
+	if e.c.ReadOnly {
 		return nil
 	}
 	return e.pushFile(ctx, rel, l, rec, known && !rec.Dir)
 }
 
-func (e *Engine) applyPin(rel string, l Entry) {
+// dropIfNowhere removes a placeholder with no content that the server has
+// nothing for: it can never be opened, and the file it stood for is under
+// another name, where a pull shows it.
+func (e *Engine) dropIfNowhere(ctx context.Context, rel string) error {
+	r, err := e.stat(ctx, rel)
+	if err != nil || r != nil {
+		return err // there: the next pull records it
+	}
+	return e.c.Local.Evict(rel)
+}
+
+func (e *Engine) applyPin(rel string, l Entry, known bool) error {
 	switch {
 	case l.Pin == PinKeep && !l.OnDisk:
-		e.result(rel, e.c.Local.Download(rel))
-	case l.Pin == PinOnline && l.HasData && l.State == StateSynced:
-		e.result(rel, e.c.Local.Release(rel))
+		return e.c.Local.Download(rel)
+	case l.Pin == PinOnline && l.HasData && l.State == StateSynced && known:
+		return e.c.Local.Release(rel)
 	}
+	return nil
 }
 
 func (e *Engine) pushDir(ctx context.Context, rel string) error {
+	// The listing that found it may be old: it can have been renamed or
+	// deleted while something else uploaded.
+	l, ok, err := e.c.Local.Stat(rel)
+	if err != nil || !ok || !l.Dir || e.claims.isHeld(e.c.Now(), rel) {
+		return err
+	}
+	if _, known := e.c.Store.Get(rel); known && l.State != StateNew {
+		return nil
+	}
 	r, err := e.stat(ctx, rel)
 	if err != nil {
 		return err
@@ -608,6 +746,7 @@ func (e *Engine) pushDir(ctx context.Context, rel string) error {
 	if err := e.c.Local.CommitDir(rel); err != nil {
 		return err
 	}
+	e.gen.Add(1)
 	// A folder that already existed on the server needs a pull to show what
 	// else is in it; marking it listed makes that happen.
 	e.c.Store.Put(rel, Record{Dir: true, Listed: true})
@@ -729,58 +868,6 @@ func (e *Engine) conflict(ctx context.Context, rel string) error {
 	return errConflicted
 }
 
-func (e *Engine) upload(ctx context.Context, rel, remote string, existing *remoteItem) error {
-	src, err := e.c.Local.Open(rel)
-	if err != nil {
-		return err
-	}
-	closed := false
-	closeSrc := func() {
-		if !closed {
-			closed = true
-			_ = src.Close()
-		}
-	}
-	defer closeSrc()
-
-	// Where a half-sent file would be visible, send it under a temporary
-	// name so an interrupted upload can't damage the old copy.
-	target := remote
-	feats := e.c.Fs.Features()
-	viaTemp := feats.PartialUploads && feats.Move != nil
-	if viaTemp {
-		target = remote + partSuffix
-	}
-	obj, err := operations.RcatSize(ctx, e.c.Fs, target, io.NopCloser(src), src.Size, src.ModTime, nil)
-	if err != nil {
-		return err
-	}
-	if obj == nil {
-		return errors.New("the server didn't confirm the upload")
-	}
-	if viaTemp {
-		var old fs.Object
-		if existing != nil {
-			old = existing.obj
-		}
-		obj, err = operations.Move(ctx, e.c.Fs, old, remote, obj)
-		if err != nil {
-			return err
-		}
-		if obj == nil {
-			if obj, err = e.c.Fs.NewObject(ctx, remote); err != nil {
-				return err
-			}
-		}
-	}
-	// The record is the uploaded version even if the file changed again:
-	// otherwise the next upload would look like a conflict.
-	e.c.Store.Put(rel, Record{Print: e.print(ctx, obj)})
-	stamp := src.Stamp
-	closeSrc()
-	return e.c.Local.Commit(rel, stamp)
-}
-
 // ---- Explorer's deletes and renames ----
 
 // Delete removes an item from the server because someone deleted it here.
@@ -791,24 +878,32 @@ func (e *Engine) Delete(ctx context.Context, rel string, isDir bool) (err error)
 		return err
 	}
 	defer release()
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if err := e.lock(ctx); err != nil {
+		return err
+	}
+	defer e.unlock()
 	defer func() {
 		if err == nil {
+			e.gen.Add(1)
 			// Windows removes the item after we agree; until it says it
 			// has, it must not be mistaken for something new.
 			e.claims.set(e.claims.pending, e.c.Now().Add(completionWindow), rel)
 		}
 		_ = e.c.Store.Save()
 	}()
-	base := path.Base(rel)
-	if Ignored(base) {
+	if Ignored(path.Base(rel), isDir) {
 		return nil
 	}
 	rec, known := e.c.Store.Get(rel)
 	r, err := e.stat(ctx, rel)
 	if err != nil {
 		return err
+	}
+	if r == nil && known && !rec.Dir {
+		// Some servers take a moment to list what was just written.
+		if r, err = e.byName(ctx, rel); err != nil {
+			return err
+		}
 	}
 	if r == nil {
 		e.c.Store.Forget(rel)
@@ -827,7 +922,14 @@ func (e *Engine) Delete(ctx context.Context, rel string, isDir bool) (err error)
 		if err != nil && !errors.Is(err, fs.ErrorDirNotFound) {
 			return err
 		}
-		if len(items) > 0 {
+		if onlyJunk(items) {
+			// Clutter the folder view hides must not stop the delete.
+			for _, it := range items {
+				if err := operations.DeleteFile(ctx, it.(fs.Object)); err != nil {
+					return err
+				}
+			}
+		} else if len(items) > 0 {
 			e.again.Store(true)
 			return ErrNotEmpty
 		}
@@ -855,12 +957,16 @@ func (e *Engine) Rename(ctx context.Context, from, to string, isDir bool) (err e
 		return err
 	}
 	defer release()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	// An editor moving the original out of the way before saving.
-	saving := Ignored(path.Base(to)) && !Ignored(path.Base(from))
+	if err := e.lock(ctx); err != nil {
+		return err
+	}
+	defer e.unlock()
+	// An editor moving the original file out of the way before saving. A
+	// folder renamed that way is just renamed.
+	saving := !isDir && Ignored(path.Base(to), false) && !Ignored(path.Base(from), false)
 	defer func() {
 		if err == nil {
+			e.gen.Add(1)
 			if saving {
 				e.claims.set(e.claims.saving, e.c.Now().Add(saveWindow), from)
 			} else {
@@ -872,25 +978,46 @@ func (e *Engine) Rename(ctx context.Context, from, to string, isDir bool) (err e
 	}()
 
 	if saving {
-		// An editor moving the original out of the way before saving, or
-		// similar. The server keeps the original, and its record stays, so
-		// the new version uploads as an ordinary edit.
+		// The server keeps the original, and its record stays, so the new
+		// version uploads as an ordinary edit.
 		return nil
 	}
-	if Ignored(path.Base(from)) {
+	if Ignored(path.Base(from), isDir) {
 		e.c.Store.Forget(from)
 		return nil // never uploaded; Push picks it up under the new name
+	}
+	rec, known := e.c.Store.Get(from)
+	if !known {
+		// Nothing here came from the server under this name (it hasn't
+		// been uploaded yet, or the records were lost), so whatever the
+		// server has by that name is left where it is.
+		e.c.Store.Move(from, to)
+		return nil
 	}
 	src, err := e.stat(ctx, from)
 	if err != nil {
 		return err
 	}
+	if src == nil && !rec.Dir {
+		if src, err = e.byName(ctx, from); err != nil {
+			return err
+		}
+	}
 	if src == nil {
-		e.c.Store.Move(from, to) // not uploaded yet
+		e.c.Store.Move(from, to)
 		return nil
 	}
 	if e.c.ReadOnly {
 		return ErrReadOnly
+	}
+	if src.dir != isDir {
+		return ErrRemoteChanged
+	}
+	// Only the version this computer has may be moved: its placeholder
+	// would otherwise be given another version's identity, and later edits
+	// or downloads would mix the two.
+	if !isDir && rec.Print != e.print(ctx, src.obj) {
+		return ErrRemoteChanged
 	}
 	caseOnly := fold(from) == fold(to)
 	var dst *remoteItem
@@ -907,6 +1034,8 @@ func (e *Engine) Rename(ctx context.Context, from, to string, isDir bool) (err e
 		if caseOnly {
 			move = operations.DirMoveCaseInsensitive
 		}
+		// What is inside keeps its records, so anything changed on the
+		// server is still noticed.
 		if err := move(ctx, e.c.Fs, e.remotePath(from), e.remotePath(to)); err != nil {
 			return err
 		}
@@ -916,37 +1045,45 @@ func (e *Engine) Rename(ctx context.Context, from, to string, isDir bool) (err e
 	var old fs.Object
 	if dst != nil {
 		// Replacing a file is only allowed for the version seen here.
-		rec, known := e.c.Store.Get(to)
-		if dst.dir || !known || rec.Print != e.print(ctx, dst.obj) {
+		other, seen := e.c.Store.Get(to)
+		if dst.dir || !seen || other.Print != e.print(ctx, dst.obj) {
 			return ErrExists
 		}
 		old = dst.obj
 	}
 	var moved fs.Object
 	if caseOnly {
-		// Two steps, for servers that think both names are the same file.
-		tmp, err := operations.Move(ctx, e.c.Fs, nil, e.remotePath(to)+partSuffix, src.obj)
-		if err != nil {
-			return err
-		}
-		moved, err = operations.Move(ctx, e.c.Fs, nil, e.remotePath(to), tmp)
-		if err != nil {
-			return err
-		}
-	} else if moved, err = operations.Move(ctx, e.c.Fs, old, e.remotePath(to), src.obj); err != nil {
+		moved, err = e.renameCase(ctx, src.obj, e.remotePath(to))
+	} else {
+		moved, err = e.replace(ctx, src.obj, e.remotePath(to), old)
+	}
+	if err != nil {
 		return err
 	}
-	rec, known := e.c.Store.Get(from)
 	e.c.Store.Move(from, to)
-	if moved == nil {
-		if moved, err = e.c.Fs.NewObject(ctx, e.remotePath(to)); err != nil {
-			return nil // moved; the next pull records it
+	e.c.Store.Put(to, Record{Print: e.print(ctx, moved)})
+	return nil
+}
+
+// byName asks the server for one file directly: (nil, nil) if it isn't there.
+func (e *Engine) byName(ctx context.Context, rel string) (*remoteItem, error) {
+	o, err := e.c.Fs.NewObject(ctx, e.remotePath(rel))
+	if errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, fs.ErrorDirNotFound) || errors.Is(err, fs.ErrorIsDir) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &remoteItem{name: path.Base(rel), size: o.Size(), mod: o.ModTime(ctx), obj: o}, nil
+}
+
+func onlyJunk(items fs.DirEntries) bool {
+	for _, it := range items {
+		if _, file := it.(fs.Object); !file || !junk(strings.ToLower(path.Base(it.Remote()))) {
+			return false
 		}
 	}
-	if known && rec.Print != "" {
-		e.c.Store.Put(to, Record{Print: e.print(ctx, moved)})
-	}
-	return nil
+	return len(items) > 0
 }
 
 // Settled is called when Windows has finished a delete or rename.
@@ -966,9 +1103,29 @@ func (e *Engine) Opened(dir string) bool {
 // Unconfirmed reports whether something missing from one listing is waiting
 // for a second.
 func (e *Engine) Unconfirmed() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.mu <- struct{}{}
+	defer e.unlock()
 	return len(e.missing) > 0
+}
+
+// MarkOpened records that a folder is being shown, before it is: if the app
+// stops before Populated, the folder is still synced.
+func (e *Engine) MarkOpened(dir string) error {
+	e.c.Store.Put(dir, Record{Dir: true, Listed: true})
+	return e.c.Store.Save()
+}
+
+// Reopen is for a drive folder that has things in it but no records (a lost
+// or damaged file): Windows won't ask for its root again.
+func (e *Engine) Reopen() error {
+	if e.Opened("") {
+		return nil
+	}
+	items, err := e.c.Local.List("")
+	if err != nil || len(items) == 0 {
+		return err
+	}
+	return e.MarkOpened("")
 }
 
 // ---- downloads ----
@@ -1006,6 +1163,10 @@ func (e *Engine) Fetch(ctx context.Context, rel string, offset, length int64, al
 		return ErrStale
 	}
 	size := obj.Size()
+	if length >= 0 && offset+length > size {
+		// Windows expects more than the server has: another version.
+		return ErrStale
+	}
 	start := offset - offset%int64(align)
 	end := offset + length
 	if rem := end % int64(align); rem != 0 {

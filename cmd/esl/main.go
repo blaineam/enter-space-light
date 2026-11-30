@@ -159,6 +159,10 @@ func cmdRemoveDriveFolders() int {
 	for _, k := range kept {
 		fmt.Println("kept (never uploaded):", k)
 	}
+	if len(kept) > 0 {
+		// The uninstaller runs this hidden: the list must still be seen.
+		tellKept(kept)
+	}
 	if err != nil {
 		return fail(err)
 	}

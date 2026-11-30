@@ -202,7 +202,7 @@ func (OSPlatform) Forget(m settings.Mount, _ string) {
 		fs.Logf(nil, "esl: removing the drive's folder: %v", err)
 	}
 	if len(kept) > 0 {
-		desktop.Notify("Files kept", fmt.Sprintf("%d files that weren't uploaded are still in the removed drive's folder.", len(kept)))
+		desktop.Notify("Files kept", fmt.Sprintf("%d files that weren't uploaded were kept in %s", len(kept), filepath.Dir(kept[0])))
 		fs.Logf(nil, "esl: kept files that weren't uploaded: %s", strings.Join(kept, ", "))
 	}
 }

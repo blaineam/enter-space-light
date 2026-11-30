@@ -53,6 +53,13 @@ func (h HRESULT) Unwrap() error {
 // ErrNotPlaceholder is the answer for an ordinary file or folder.
 const ErrNotPlaceholder = HRESULT(0x80070178) // ERROR_NOT_A_CLOUD_FILE
 
+// Callers pass Go pointers converted to uintptr in the argument list. The
+// directive makes those objects live on the heap, where they don't move,
+// and keeps them alive for the call. Without it Windows could write into a
+// stack that Go has since moved.
+//
+//go:uintptrescapes
+//go:noinline
 func call(p *windows.LazyProc, args ...uintptr) error {
 	if err := p.Find(); err != nil {
 		return fmt.Errorf("this version of Windows has no Cloud Files support: %w", err)

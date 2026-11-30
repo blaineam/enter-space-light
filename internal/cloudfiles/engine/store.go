@@ -36,8 +36,9 @@ type storeFile struct {
 }
 
 // OpenStore reads path. A missing file is an empty store; a damaged one is
-// set aside and treated as empty, which is safe: with no records nothing is
-// ever deleted, and differing files are kept twice.
+// set aside and treated as empty. Without records nothing is deleted or
+// overwritten and differing files are kept twice. The cost: a downloaded
+// file that had been removed from the server is uploaded again.
 func OpenStore(path string) (*Store, error) {
 	s := &Store{path: path, recs: map[string]Record{}}
 	if path == "" {
@@ -81,6 +82,16 @@ func (s *Store) Put(rel string, r Record) {
 
 func under(rel, dir string) bool {
 	return dir == "" || rel == dir || strings.HasPrefix(rel, dir+"/")
+}
+
+// Drop removes only rel's own record.
+func (s *Store) Drop(rel string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.recs[rel]; ok {
+		delete(s.recs, rel)
+		s.dirty = true
+	}
 }
 
 // Forget drops rel and everything below it.
