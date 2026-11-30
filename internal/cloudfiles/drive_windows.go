@@ -487,12 +487,6 @@ func encodePath(p string) string {
 func (d *drive) handle(ev cfapi.Event) {
 	rel, inside := d.folder.rel(ev.Path)
 	switch ev.Type {
-	case cfapi.CallbackNotifyDelete, cfapi.CallbackNotifyDeleteCompletion, cfapi.CallbackNotifyRename, cfapi.CallbackNotifyRenameCompletion:
-		// What was asked of the server's files, for working out afterwards
-		// what happened to one.
-		d.cfg.Logf("windows: callback %d %q flags=%#x target=%q", ev.Type, ev.Path, ev.Flags, ev.Target)
-	}
-	switch ev.Type {
 	case cfapi.CallbackFetchData:
 		ctx, cancel := context.WithCancel(d.ctx)
 		d.mu.Lock()
