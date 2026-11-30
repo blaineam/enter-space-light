@@ -4,6 +4,12 @@ All notable changes to Enter Space Light. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- New (Windows): drives now use the **cloud files support built into Windows** by default, the same feature OneDrive uses. There is no driver to install, no permission prompt during setup, and no third-party licence involved. A drive is still a drive letter, or a folder if you prefer.
+  - Files download when first opened and stay on the PC until you choose **Free up space**; **Always keep on this device** works too. Changes upload on their own.
+  - A file changed both here and on the server is kept twice. Deleting is refused if the file changed on the server since you saw it. Removing a drive or uninstalling keeps files that were never uploaded.
+  - Needs Windows 10 version 1709 or later, on an NTFS disk.
+- Changed (Windows): **WinFsp is optional and no longer included in the installer.** The streaming drive it powers is still there: edit a drive and choose **Streaming, with WinFsp**. **Existing drives switch to the built-in type when you update**; choose the streaming type if you want the old behaviour.
+
 ## [0.2.1] - 2026-11-27
 
 - Fixed (Linux): Enter Space Light could freeze for good if a sync or backup used one of its own drive folders as the source or destination. Once frozen, it couldn't be closed, not even with `kill -9`. This could happen in every earlier version. It comes from how Go and the FUSE library work together, so the Linux build now uses a small patched copy of `bazil.org/fuse` (see `third_party/bazil-fuse/ENTER-SPACE-LIGHT.md`).

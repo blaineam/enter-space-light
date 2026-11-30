@@ -103,7 +103,7 @@ function renderBanners() {
   if (S.notice) b.append(h('div', { class: 'banner info' }, h('span', {}, S.notice)));
   if (S.winfsp.required && !S.winfsp.installed) {
     b.append(h('div', { class: 'banner warn' },
-      h('span', {}, S.winfsp.installing ? 'Installing WinFsp… approve the Windows prompt if one appears.' : 'Drives need WinFsp, the free Windows filesystem driver. Install it once and drives connect automatically.'),
+      h('span', {}, S.winfsp.installing ? 'Installing WinFsp… approve the Windows prompt if one appears.' : 'A drive set to stream with WinFsp needs the WinFsp driver. Install it, or edit the drive and choose the built-in type.'),
       S.winfsp.installing ? null : h('button', { class: 'primary', onclick: () => act(() => api('POST', '/api/winfsp/install')) }, 'Install WinFsp')));
   }
   for (const p of (S.android && S.android.permissions) || []) {
@@ -156,6 +156,9 @@ function renderDrives() {
     else if (st.status === 'locked') line = h('div', { class: 'warn' }, 'Waiting for rclone.conf to be unlocked');
     else if (st.error) line = h('div', { class: 'warn' }, st.error);
     const connected = st.status === 'mounted';
+    const sy = m.sync;
+    if (!line && sy && sy.failed) line = h('div', { class: 'warn' }, `${sy.failed} ${sy.failed === 1 ? 'item isn’t' : 'items aren’t'} synced yet — ${sy.error}`);
+    else if (!line && sy && sy.pending) line = h('div', { class: 'sub' }, 'Uploading…');
     list.append(h('div', { class: 'item' },
       h('span', { class: 'dot ' + mountDot(st), title: st.status }),
       h('div', {},
@@ -282,7 +285,7 @@ function renderSettings() {
   const wc = $('winfsp-card');
   wc.classList.toggle('hidden', !S.winfsp.required);
   fill(wc, h('h2', {}, 'WinFsp driver'),
-    h('p', {}, S.winfsp.installed ? 'Installed. Drives use it to appear in File Explorer.' : 'Not installed. Drives cannot connect without it.'),
+    h('p', {}, S.winfsp.installed ? 'Installed. Drives set to stream with WinFsp use it.' : 'Not installed. Drives set to stream with WinFsp cannot connect without it.'),
     S.winfsp.installed ? null : h('button', { class: 'primary', disabled: S.winfsp.installing, onclick: () => act(() => api('POST', '/api/winfsp/install')) }, S.winfsp.installing ? 'Installing…' : 'Install WinFsp'));
 
   const cc = $('conf-card');
@@ -384,6 +387,13 @@ function driveDialog(m, presetRemote) {
     where = h('input', { value: m.mountPoint, placeholder: S.mountRoot + '/<name>' });
     where.read = () => where.value.trim();
   }
+  const driver = h('select', {}, h('option', { value: '' }, 'Built into Windows (recommended)'), h('option', { value: 'winfsp' }, 'Streaming, with WinFsp'));
+  driver.value = m.driver || '';
+  const driverHelp = () => (driver.value === 'winfsp'
+    ? 'Needs the separate WinFsp driver. Files are read from the server as programs ask for them.'
+    : 'Nothing to install. Files download when first opened and stay on this PC until you choose “Free up space”. Changes upload automatically.');
+  const driverNote = h('p', { class: 'help' }, driverHelp());
+  driver.addEventListener('change', () => { driverNote.textContent = driverHelp(); });
   const auto = h('input', { type: 'checkbox', checked: m.autoMount });
   const ro = h('input', { type: 'checkbox', checked: m.readOnly });
   const opts = h('textarea', { placeholder: 'vfs_cache_mode = writes\ndir_cache_time = 10m', value: optionsText(m.options) });
@@ -395,6 +405,7 @@ function driveDialog(m, presetRemote) {
     h('label', {}, 'Folder on the remote', h('span', { class: 'hint' }, 'Optional: mount just one folder.'), h('div', { class: 'inline' }, sub, picker.btn)), picker.box,
     field('Name', name, isDroid() ? 'Shown in the Files app.' : isWin() ? 'Shown in File Explorer.' : 'Also the folder name.'),
     isDroid() ? null : field(isWin() ? 'Drive letter' : 'Mount folder', where, isWin() ? null : 'Leave empty for ' + S.mountRoot + '/<name>.'), where.extra || null,
+    isWin() ? field('Drive type', driver) : null, isWin() ? driverNote : null,
     check(isDroid() ? 'Connect automatically when the app starts' : 'Connect automatically when I sign in', auto),
     check('Read-only', ro),
     h('details', {}, h('summary', {}, 'Advanced rclone options'),
@@ -410,7 +421,7 @@ function driveDialog(m, presetRemote) {
     err.textContent = '';
     let options;
     try { options = parseOptions(opts.value); } catch (x) { err.textContent = x.message; return; }
-    const body = { name: name.value.trim(), remote: remoteSel.value + ':' + sub.value.trim().replace(/^\/+/, ''), mountPoint: isDroid() ? '' : where.read(), autoMount: auto.checked, readOnly: ro.checked, options };
+    const body = { name: name.value.trim(), remote: remoteSel.value + ':' + sub.value.trim().replace(/^\/+/, ''), mountPoint: isDroid() ? '' : where.read(), driver: isWin() ? driver.value : (m.driver || ''), autoMount: auto.checked, readOnly: ro.checked, options };
     save.disabled = true;
     try {
       if (isNew) await api('POST', '/api/mounts', body); else await api('PUT', `/api/mounts/${m.id}`, body);

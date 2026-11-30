@@ -46,10 +46,58 @@ The index is always rebuilt from the destination's manifests. Which version fold
 
 ## Mounting
 
-- **Windows:** rclone `cmount` → cgofuse → WinFsp, with the DLL loaded at runtime (needs `-tags cmount`). Drives use network mode and the volume name `\\enterspace\<name>`. Automatic letters use rclone's `*`.
+- **Windows (default):** `internal/cloudfiles`, our own drive on Microsoft's Cloud Files API (`cldapi.dll`, part of Windows). It registers as rclone's `cloudfiles` mount type. See [below](#the-built-in-windows-drive).
+- **Windows (optional):** rclone `cmount` → cgofuse → WinFsp, with the DLL loaded at runtime (needs `-tags cmount`). Drives use network mode and the volume name `\\enterspace\<name>`. WinFsp isn't shipped; see [why](#why-not-only-winfsp). Automatic letters are chosen by `internal/mounts/driveletter.go` for both types.
 - **Linux:** rclone `mount` (pure-Go FUSE) through `fusermount3`. The default mount folder is `~/Cloud/<name>`, added to GTK file-manager bookmarks.
   - The daemon's own syncs may use these folders. Without care that freezes the process beyond even `kill -9`, so `internal/linuxmount` and a two-change copy of `bazil.org/fuse` stop the kernel sending POLL requests. Why: [third_party/bazil-fuse/ENTER-SPACE-LIGHT.md](../third_party/bazil-fuse/ENTER-SPACE-LIGHT.md).
 - `mounts.Manager` keeps desired state (wanted or not wanted). A reconcile pass every 5 seconds mounts what is wanted, runs health checks (rclone's mount list plus a timed directory read), and remounts after two failures with backoff. A wall-clock gap much longer than the tick means the machine slept, and triggers immediate health checks.
+
+## The built-in Windows drive
+
+```
+internal/cloudfiles/cfapi    cldapi.dll bindings (pure Go, 64-bit)
+internal/cloudfiles/engine   two-way sync between a Local interface and an rclone fs.Fs; no Windows code
+internal/cloudfiles          sync root, callbacks, the local folder, watcher, drive letter, Explorer sidebar
+```
+
+A drive is a **sync root**: an ordinary NTFS folder of placeholder files. A drive letter is a `subst` of that folder (per user, no administrator rights); the folder then lives under `%LOCALAPPDATA%\EnterSpaceLight\drive-files`.
+
+- Windows calls the app to list a folder the first time it is opened, to download a file's content, and **before** any delete or rename, which the app can refuse.
+- Local edits are found by watching the folder. A file is uploaded after 3 quiet seconds, opened so nothing can write to it meanwhile, and marked in sync only if it still hasn't changed. Remotes that show half-written files get a temporary name first.
+- Server changes are found by re-listing the folders that have been opened (immediately for remotes with change notification).
+- The engine keeps a **record** of each item as the server had it when both sides agreed (`drives/<hash>/items.json`). That record is what tells a local edit from a server one.
+
+The rules, each with a test in `engine_test.go`:
+
+1. The server is deleted from only in answer to Windows reporting a delete (or a move out of the drive). An item merely missing from the folder is put back.
+2. A folder is never deleted recursively on the server: Explorer deletes the contents one by one, and anything it didn't see stops the folder's delete.
+3. A local item with unsent changes is never overwritten or removed. The check and the change happen under one exclusive handle.
+4. Changed on both sides → both kept.
+5. A failed listing changes nothing; an item must be absent from two good listings before the local copy goes.
+6. Without a record nothing is deleted. A damaged records file is set aside.
+7. A drive refuses a folder that already has files in it unless it made that folder for the same remote.
+8. Uploads never hold a global lock: Windows gives a delete or a folder listing about a minute.
+9. Between approving a delete or rename and Windows finishing it, the paths are held, so a sync pass can't send the old name back.
+
+`cfapi`'s structure layouts are checked against the Windows SDK header: `testdata/layout.c` prints them in CI, which compares the output with `testdata/layout.txt`, and `layout_test.go` compares the Go definitions with that file on every platform.
+
+Two behaviours of Windows worth knowing:
+
+- Callback paths use whatever form the calling program used, including 8.3 short names (`RUNNER~1`), so they are expanded before matching.
+- A placeholder folder can only be read while a provider is connected, so removing a drive connects a temporary one.
+
+### Why not only WinFsp
+
+WinFsp is GPLv3 with an exception for free software: it may be linked and its installer redistributed only by software under a free licence that is never distributed with proprietary software. Anything else needs a commercial licence. The alternatives considered:
+
+| Option | Why not the default |
+|---|---|
+| Cloud Files API | **Chosen.** Part of Windows 10 1709+, per user, no driver. Cost: it is a synced folder, so we own the sync logic, and opened files take disk space. |
+| WebDAV on loopback + Windows' WebClient | Deprecated by Microsoft (November 2023) and not started by default; small default file size limit. |
+| NFS on loopback | The Windows NFS client isn't in Home editions and needs administrator rights. |
+| SMB on loopback, alternate port | Needs Windows 11 24H2, and an SMB server we would have to write or trust. |
+| Dokany | LGPL, so freer, but still a third-party kernel driver to install, and rclone has no support for it. |
+| Our own driver | Kernel code, an EV certificate and Microsoft attestation signing. |
 
 ## Syncs
 

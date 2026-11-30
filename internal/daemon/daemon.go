@@ -112,6 +112,25 @@ func openSettings() (*settings.Store, string, error) {
 	return st, fmt.Sprintf("Your settings file could not be read (%v). It was moved to %s and Enter Space Light started fresh.", err, aside), nil
 }
 
+func cloudConfig(logf func(string, ...any), changed func()) cloudfiles.Config {
+	return cloudfiles.Config{
+		StateDir: filepath.Join(paths.StateDir(), "drives"),
+		RootDir:  filepath.Join(paths.StateDir(), "drive-files"),
+		Version:  version.Version,
+		Explorer: !paths.Sandboxed(),
+		Logf:     logf,
+		Notify:   desktop.Notify,
+		Changed:  changed,
+	}
+}
+
+// RemoveDriveFolders takes away every built-in Windows drive's folder. Only
+// call it while holding the daemon's lock.
+func RemoveDriveFolders() (kept []string, err error) {
+	cloudfiles.Register(cloudConfig(func(string, ...any) {}, nil))
+	return cloudfiles.RemoveAll()
+}
+
 // Run starts the daemon and blocks until it is told to quit.
 func Run(o Options) error {
 	d, err := Start(o)
@@ -191,15 +210,7 @@ func Start(o Options) (_ *Daemon, err error) {
 		logf("%s", notice)
 	}
 
-	cloudfiles.Register(cloudfiles.Config{
-		StateDir: filepath.Join(paths.StateDir(), "drives"),
-		RootDir:  filepath.Join(paths.StateDir(), "drive-files"),
-		Version:  version.Version,
-		Explorer: !paths.Sandboxed(),
-		Logf:     logf,
-		Notify:   desktop.Notify,
-		Changed:  d.hub.notify,
-	})
+	cloudfiles.Register(cloudConfig(logf, d.hub.notify))
 
 	d.mounts = mounts.New(mounts.Config{
 		RC: d.rc, Store: store, Platform: mounts.OSPlatform{}, GOOS: runtime.GOOS,

@@ -1,4 +1,5 @@
-// Package winfsp detects the WinFsp driver that Windows mounts need.
+// Package winfsp detects the WinFsp driver that the optional streaming
+// Windows drives need. The default drives (internal/cloudfiles) don't.
 //
 // Enter Space Light uses WinFsp under its FLOSS exception, which requires
 // this notice in the user interface and user-facing documentation:

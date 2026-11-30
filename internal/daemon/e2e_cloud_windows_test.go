@@ -229,9 +229,80 @@ func cloudDrive(t *testing.T, c *client.Client, home string, get func() status, 
 		t.Fatalf("server ends with %s", got)
 	}
 
+	// A program that keeps a file open while writing: nothing half-written is
+	// sent, and the whole file arrives afterwards.
+	run(t, "$f=[IO.File]::Open("+q(at("slow.txt"))+", 'Create', 'Write', 'Read'); $w=New-Object IO.StreamWriter($f); $w.Write('first half, '); $w.Flush(); Start-Sleep 9; $w.Write('second half'); $w.Close()")
+	serverHas("slow.txt", "first half, second half")
+
+	// Changed on both sides at once: both versions survive.
+	if got := read("from-server.txt"); got != "added elsewhere" {
+		t.Fatalf("read %q", got)
+	}
+	write(t, srv("from-server.txt"), "the server's newer version of this file")
+	run(t, "[IO.File]::WriteAllText("+q(at("from-server.txt"))+", 'this PC wrote something else')")
+	eventually(t, 2*time.Minute, "both versions on the server", func() bool {
+		var all []string
+		matches, _ := filepath.Glob(srv("from-server*"))
+		for _, p := range matches {
+			b, _ := os.ReadFile(p)
+			all = append(all, string(b))
+		}
+		joined := strings.Join(all, "|")
+		return len(all) == 2 && strings.Contains(joined, "the server's newer version of this file") && strings.Contains(joined, "this PC wrote something else")
+	})
+
+	// Moving things out of the drive must never lose them, whether or not
+	// Windows allows it.
+	outside := filepath.Join(home, "outside-"+name)
+	must(t, os.MkdirAll(outside, 0o755))
+	moveOut := func(file, content string, downloadFirst bool) {
+		t.Helper()
+		write(t, srv(file), content)
+		eventually(t, 3*time.Minute, file+" to appear", func() bool { _, err := os.Lstat(at(file)); return err == nil })
+		if downloadFirst {
+			if got := read(file); got != content {
+				t.Fatalf("read %q", got)
+			}
+		}
+		out, err := ps(t, "Move-Item -LiteralPath "+q(at(file))+" -Destination "+q(outside))
+		t.Logf("move out (%s, downloaded first: %v): err=%v %s", file, downloadFirst, err, out)
+		time.Sleep(8 * time.Second)
+		moved, movedErr := ps(t, "Get-Content -Raw -LiteralPath "+q(filepath.Join(outside, file)))
+		onServer, serverErr := os.ReadFile(srv(file))
+		arrived := movedErr == nil && moved == content
+		kept := serverErr == nil && string(onServer) == content
+		if !arrived && !kept {
+			t.Fatalf("%s was lost by moving it out: at the destination %q (%v), on the server %q (%v)", file, moved, movedErr, onServer, serverErr)
+		}
+		t.Logf("  arrived outside: %v, still on the server: %v", arrived, kept)
+		if downloadFirst && !arrived {
+			t.Errorf("a downloaded file couldn't be moved out")
+		}
+	}
+	moveOut("take-downloaded.txt", "moved after reading", true)
+	moveOut("take-online.txt", "moved without ever reading", false)
+
+	// A file that never reaches the server survives removing the drive.
+	run(t, "[IO.File]::WriteAllText("+q(at("~$unsent.docx"))+", 'only on this PC')")
+	time.Sleep(5 * time.Second)
+	folder := ""
+	for _, x := range driveFolders(t, c, m.ID) {
+		folder = x
+	}
+	if folder == "" {
+		t.Fatal("no folder reported for the drive")
+	}
+
 	// Removing the drive leaves the server alone.
 	must(t, c.Do(http.MethodDelete, "/api/mounts/"+m.ID, nil, nil))
 	eventually(t, 60*time.Second, "removal", func() bool { _, err := os.Stat(at("hello.txt")); return err != nil })
+	eventually(t, 60*time.Second, "the folder to be cleared", func() bool {
+		_, err := os.Stat(filepath.Join(folder, "hello.txt"))
+		return os.IsNotExist(err)
+	})
+	if got := run(t, "Get-Content -Raw -LiteralPath "+q(filepath.Join(folder, "~$unsent.docx"))); got != "only on this PC" {
+		t.Fatalf("the file that never uploaded: %q", got)
+	}
 	if b, err := os.ReadFile(srv("hello.txt")); err != nil || string(b) != "saved by replace" {
 		t.Fatalf("removing the drive changed the server: %v %q", err, b)
 	}
@@ -240,4 +311,25 @@ func cloudDrive(t *testing.T, c *client.Client, home string, get func() status, 
 func cloudDrives(t *testing.T, c *client.Client, home string, get func() status) {
 	t.Run("with a drive letter", func(t *testing.T) { cloudDrive(t, c, home, get, "lettered", "") })
 	t.Run("as a folder", func(t *testing.T) { cloudDrive(t, c, home, get, "foldered", filepath.Join(home, "mnt", "My Drive")) })
+}
+
+// driveFolders returns the real folder behind a connected drive.
+func driveFolders(t *testing.T, c *client.Client, id string) []string {
+	t.Helper()
+	var s struct {
+		Mounts []struct {
+			ID   string `json:"id"`
+			Sync *struct {
+				Folder string `json:"folder"`
+			} `json:"sync"`
+		} `json:"mounts"`
+	}
+	must(t, c.Do(http.MethodGet, "/api/status", nil, &s))
+	var out []string
+	for _, m := range s.Mounts {
+		if m.ID == id && m.Sync != nil {
+			out = append(out, m.Sync.Folder)
+		}
+	}
+	return out
 }

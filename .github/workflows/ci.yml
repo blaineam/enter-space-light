@@ -91,13 +91,31 @@ jobs:
         run: go test -tags e2e -count=5 -timeout 5m ./internal/linuxmount
 
   e2e-windows:
-    name: End-to-end, real WinFsp mount (Windows)
+    name: End-to-end, real drives (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+      - name: Structure layouts match the Windows SDK header
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo internal\cloudfiles\cfapi\testdata\layout.c /Fe:layout.exe || exit /b 1
+          layout.exe > layout.txt || exit /b 1
+          fc /w layout.txt internal\cloudfiles\cfapi\testdata\layout.txt
+      - name: Windows unit tests
+        run: go test -count=1 ./internal/cloudfiles/... ./internal/mounts/... ./internal/settings/...
+      # Before WinFsp is installed: the built-in drive must not need it.
+      - name: The built-in drive, without WinFsp
+        shell: pwsh
+        env:
+          ESL_E2E_CLOUD: "1"
+          CGO_ENABLED: "0"
+        run: |
+          if (Test-Path "C:\Program Files (x86)\WinFsp") { throw "WinFsp is already installed" }
+          go test -tags e2e,cmount -count=1 -timeout 15m -run TestE2E -v ./internal/daemon
       - name: Install pinned WinFsp (checksum-verified)
         shell: pwsh
         run: |
@@ -110,7 +128,7 @@ jobs:
           if ($sum -ne $env:WINFSP_MSI_SHA256) { throw "WinFsp checksum mismatch: $sum" }
           $p = Start-Process msiexec.exe -ArgumentList '/i','winfsp.msi','/qn','/norestart' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "WinFsp install failed: $($p.ExitCode)" }
-      - name: End-to-end
+      - name: The optional WinFsp drive
         env:
           ESL_E2E_MOUNT: "1"
           CGO_ENABLED: "0" # as release builds: cgofuse loads the WinFsp DLL at runtime, no headers needed
