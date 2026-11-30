@@ -301,7 +301,7 @@ func libreOfficeSaves(t *testing.T, c *client.Client, home string, get func() st
 }
 
 func vimSaves(t *testing.T, c *client.Client, home string, get func() status) {
-	vim := firstExisting(`C:\Program Files\Vim\vim*\vim.exe`, `C:\tools\vim\vim*\vim.exe`)
+	vim := firstExisting(`C:\Program Files\Vim\vim*\vim.exe`, `C:\Program Files\Vim\vim.exe`, `C:\tools\vim\vim*\vim.exe`)
 	if vim == "" {
 		vim, _ = exec.LookPath("vim.exe")
 	}
@@ -513,7 +513,9 @@ func browsingDuringASlowUpload(t *testing.T, c *client.Client, home string, get 
 	d.onServer("b2.txt", "large.bin", "other/x.txt")
 }
 
-// A virus scan reads what it can: it must not download everything.
+// A virus scan reads what it can: it must not download everything. GitHub's
+// runners exclude C: and D: from Defender, so this only means something on a
+// PC or VM with Defender on.
 func defenderScan(t *testing.T, c *client.Client, home string, get func() status) {
 	d := newAppDrive(t, c, home, get, "scan", filepath.Join(home, "mnt", "Scan"), map[string]string{"one.txt": "1111", "two.txt": "2222", "sub/three.txt": "3333"})
 	run(t, "Get-ChildItem -Recurse -LiteralPath "+q(d.root)+" | Out-Null")

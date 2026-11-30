@@ -99,7 +99,8 @@ the most serious kind of failure.
    Delete a downloaded file while the app is not running, then start it: record
    what happens (the file should come back).
 9. Play a large video that was never downloaded: record how long until it
-   starts.
+   starts, and whether Defender’s real-time protection is on (with it on, a
+   test VM waited for the whole file).
 10. Let antivirus and Windows Search run for ten minutes with the drive
     connected: never-opened files must stay online-only.
 11. Remove a drive while it has a file that couldn't upload (make the remote
