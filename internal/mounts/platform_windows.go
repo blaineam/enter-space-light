@@ -12,6 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rclone/rclone/fs"
+
+	"github.com/blaineam/enter-space-light/internal/cloudfiles"
+	"github.com/blaineam/enter-space-light/internal/desktop"
+	"github.com/blaineam/enter-space-light/internal/paths"
 	"github.com/blaineam/enter-space-light/internal/settings"
 	"github.com/blaineam/enter-space-light/internal/winfsp"
 	"golang.org/x/sys/windows"
@@ -67,24 +72,78 @@ func (OSPlatform) MountFailed(m settings.Mount, mountPoint string) {
 	delete(givenLetters, mountPoint[0])
 }
 
-// Prepare: "" → the next free letter (see pickLetter); "X:" must be free; a folder must not exist yet (WinFsp creates it as a
-// reparse point) — an empty leftover folder is removed for the user.
+// MountType picks rclone's mount implementation for a drive.
+func (OSPlatform) MountType(m settings.Mount) string {
+	if m.Driver == settings.DriverWinFsp {
+		return "" // rclone's cmount
+	}
+	return cloudfiles.MountType
+}
+
+// dropStaleLetter frees a letter this app gave a folder before a crash;
+// such letters last until the user signs out.
+func dropStaleLetter(letter string) {
+	name, err := windows.UTF16PtrFromString(letter)
+	if err != nil {
+		return
+	}
+	buf := make([]uint16, 32768)
+	if _, err := windows.QueryDosDevice(name, &buf[0], uint32(len(buf))); err != nil {
+		return
+	}
+	target, ok := strings.CutPrefix(windows.UTF16ToString(buf), `\??\`)
+	ours := filepath.Clean(filepath.Join(paths.StateDir(), "drive-files")) + `\`
+	if !ok || len(target) <= len(ours) || !strings.EqualFold(target[:len(ours)], ours) {
+		return
+	}
+	if _, connected := cloudfiles.DriveStatus(letter); connected {
+		return
+	}
+	_ = windows.DefineDosDevice(0x2 /* remove */, name, nil)
+}
+
+// Prepare: "" → the next free letter (see pickLetter); "X:" must be free; a
+// folder is used by the built-in drive if it is empty or already this
+// drive's. For WinFsp it must not exist yet (it is created as a reparse
+// point), and an empty leftover folder is removed for the user.
 func (OSPlatform) Prepare(m settings.Mount, _ settings.Prefs) (string, error) {
-	if !winfsp.Installed() {
-		return "", errors.New("WinFsp is not installed — install it from the app's Settings")
+	builtIn := m.Driver != settings.DriverWinFsp
+	if !builtIn && !winfsp.Installed() {
+		return "", errors.New("WinFsp is not installed — install it from the app's Settings, or switch this drive to the built-in type")
+	}
+	done := func(mp string, err error) (string, error) {
+		if err == nil && builtIn {
+			cloudfiles.Assign(mp, m.ID)
+		}
+		return mp, err
 	}
 	mp := strings.TrimSpace(m.MountPoint)
 	if mp == "" {
-		return autoLetter()
+		if builtIn {
+			for l := 'D'; l <= 'Z'; l++ {
+				dropStaleLetter(string(l) + ":")
+			}
+		}
+		return done(autoLetter())
 	}
 	if settings.IsDriveLetter(mp) {
 		letter := strings.ToUpper(mp[:1])
+		if builtIn {
+			dropStaleLetter(letter + ":")
+		}
 		if letterTaken(letter[0]) {
 			return "", fmt.Errorf("drive %s: is already in use (possibly by a disconnected network drive) — pick another letter or leave it automatic", letter)
 		}
-		return letter + ":", nil
+		return done(letter+":", nil)
 	}
 	mp = filepath.Clean(mp)
+	if builtIn {
+		if !filepath.IsAbs(mp) {
+			return "", fmt.Errorf("%s must be a full path, like C:\\Users\\you\\Cloud", mp)
+		}
+		// The drive itself checks that the folder is safe to use.
+		return done(mp, nil)
+	}
 	if fi, err := os.Stat(mp); err == nil {
 		if !fi.IsDir() {
 			return "", fmt.Errorf("%s exists and is a file", mp)
@@ -135,8 +194,18 @@ func (OSPlatform) Mounted(_ settings.Mount, mountPoint string, _ settings.Prefs)
 	}
 }
 
-// Forget has nothing to clean up on Windows.
-func (OSPlatform) Forget(settings.Mount, string) {}
+// Forget removes a deleted built-in drive's folder, keeping anything that
+// was never uploaded.
+func (OSPlatform) Forget(m settings.Mount, _ string) {
+	kept, err := cloudfiles.Remove(m.ID)
+	if err != nil {
+		fs.Logf(nil, "esl: removing the drive's folder: %v", err)
+	}
+	if len(kept) > 0 {
+		desktop.Notify("Files kept", fmt.Sprintf("%d files that weren't uploaded are still in the removed drive's folder.", len(kept)))
+		fs.Logf(nil, "esl: kept files that weren't uploaded: %s", strings.Join(kept, ", "))
+	}
+}
 
 // FreeBytes of the volume holding dir.
 func (OSPlatform) FreeBytes(dir string) int64 {

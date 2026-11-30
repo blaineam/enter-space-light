@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/blaineam/enter-space-light/internal/backup"
+	"github.com/blaineam/enter-space-light/internal/cloudfiles"
 	"github.com/blaineam/enter-space-light/internal/desktop"
 	"github.com/blaineam/enter-space-light/internal/jobs"
 	"github.com/blaineam/enter-space-light/internal/mounts"
@@ -210,6 +211,30 @@ type mountView struct {
 	settings.Mount
 	State   mounts.State `json:"state"`
 	Backend string       `json:"backend"`
+	// Sync is set for connected built-in Windows drives.
+	Sync *driveSync `json:"sync,omitempty"`
+}
+
+// driveSync is what a built-in drive is doing.
+type driveSync struct {
+	Folder  string `json:"folder"`
+	Pending int    `json:"pending"`
+	Failed  int    `json:"failed"`
+	// Error is one of the failures, to show.
+	Error string `json:"error,omitempty"`
+}
+
+func syncView(s cloudfiles.Status) *driveSync {
+	v := &driveSync{Folder: s.Folder, Pending: s.Pending, Failed: len(s.Errors)}
+	names := make([]string, 0, len(s.Errors))
+	for name := range s.Errors {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(names) > 0 {
+		v.Error = names[0] + ": " + s.Errors[names[0]]
+	}
+	return v
 }
 
 type jobView struct {
@@ -276,7 +301,7 @@ func (d *Daemon) snapshot() Status {
 			return strings.ToLower(s.Config.Remotes[i].Name) < strings.ToLower(s.Config.Remotes[j].Name)
 		})
 	}
-	s.WinFsp.Required = runtime.GOOS == "windows"
+	s.WinFsp.Required = runtime.GOOS == "windows" && doc.UsesWinFsp()
 	s.WinFsp.Installed = winfsp.Installed()
 	s.WinFsp.Installing = d.winfspInstalling.Load()
 	s.WinFsp.Notice, s.WinFsp.URL = winfsp.Notice, winfsp.URL
@@ -288,7 +313,11 @@ func (d *Daemon) snapshot() Status {
 	}
 	s.Mounts = []mountView{}
 	for _, m := range doc.Mounts {
-		s.Mounts = append(s.Mounts, mountView{Mount: m, State: ms[m.ID], Backend: tune.BackendOf(m.Remote, rcl.Backend)})
+		v := mountView{Mount: m, State: ms[m.ID], Backend: tune.BackendOf(m.Remote, rcl.Backend)}
+		if drive, ok := cloudfiles.DriveStatus(ms[m.ID].MountPoint); ok {
+			v.Sync = syncView(drive)
+		}
+		s.Mounts = append(s.Mounts, v)
 	}
 	js := map[string]jobs.State{}
 	for _, st := range d.runner.Snapshot() {

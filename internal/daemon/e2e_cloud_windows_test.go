@@ -1,0 +1,230 @@
+//go:build e2e && windows
+
+package daemon_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/blaineam/enter-space-light/internal/client"
+)
+
+// The built-in drive is used from other processes, as real programs use it:
+// Windows treats the provider's own file access differently.
+func ps(t *testing.T, script string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "+script)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return strings.TrimSpace(out.String()), err
+	case <-time.After(2 * time.Minute):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatalf("hung: %s\n%s", script, out.String())
+		return "", nil
+	}
+}
+
+func run(t *testing.T, script string) string {
+	t.Helper()
+	out, err := ps(t, script)
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", script, err, out)
+	}
+	return out
+}
+
+func q(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+func attributes(t *testing.T, p string) uint32 {
+	t.Helper()
+	ptr, err := windows.UTF16PtrFromString(p)
+	must(t, err)
+	a, err := windows.GetFileAttributes(ptr)
+	must(t, err)
+	return a
+}
+
+// onlineOnly: the content isn't on this PC.
+func onlineOnly(t *testing.T, p string) bool { return attributes(t, p)&0x00400000 != 0 }
+
+func cloudDrive(t *testing.T, c *client.Client, home string, get func() status, name, mountPoint string) {
+	server := filepath.Join(home, "server-"+name)
+	must(t, os.MkdirAll(filepath.Join(server, "docs"), 0o755))
+	big := bytes.Repeat([]byte("enter space light "), 500000) // 9 MB
+	must(t, os.WriteFile(filepath.Join(server, "big.bin"), big, 0o644))
+	write(t, filepath.Join(server, "hello.txt"), "hello from the server")
+	write(t, filepath.Join(server, "docs", "notes.txt"), "notes")
+	write(t, filepath.Join(server, "docs", "deep", "er.txt"), "deeper")
+	old := time.Now().Add(-48 * time.Hour)
+	for _, p := range []string{"big.bin", "hello.txt", "docs/notes.txt", "docs/deep/er.txt"} {
+		must(t, os.Chtimes(filepath.Join(server, p), old, old))
+	}
+	conf, err := os.OpenFile(filepath.Join(home, "rclone.conf"), os.O_APPEND|os.O_WRONLY, 0o600)
+	must(t, err)
+	_, err = conf.WriteString("\n[" + name + "]\ntype = alias\nremote = " + server + "\n")
+	must(t, err)
+	must(t, conf.Close())
+
+	var m struct{ ID string }
+	body := map[string]any{"name": name, "remote": name + ":", "autoMount": true, "mountPoint": mountPoint, "options": map[string]string{"dir_cache_time": "30s"}}
+	must(t, c.Do(http.MethodPost, "/api/mounts", body, &m))
+	connected := func() (root, state string) {
+		for _, x := range get().Mounts {
+			if x.ID == m.ID {
+				if x.State.Error != "" {
+					t.Logf("drive: %s %s", x.State.Status, x.State.Error)
+				}
+				root, state = x.State.MountPoint, x.State.Status
+			}
+		}
+		return
+	}
+	var root string
+	eventually(t, 60*time.Second, "the drive", func() bool {
+		var s string
+		root, s = connected()
+		return s == "mounted"
+	})
+	if len(root) == 2 {
+		root += `\`
+	}
+	t.Logf("drive at %s", root)
+	at := func(p string) string { return filepath.Join(root, filepath.FromSlash(p)) }
+	srv := func(p string) string { return filepath.Join(server, filepath.FromSlash(p)) }
+	serverHas := func(p, want string) {
+		t.Helper()
+		eventually(t, 90*time.Second, "the server to have "+p, func() bool {
+			b, err := os.ReadFile(srv(p))
+			return err == nil && string(b) == want
+		})
+	}
+	serverLacks := func(p string) {
+		t.Helper()
+		eventually(t, 90*time.Second, "the server to lose "+p, func() bool {
+			_, err := os.Stat(srv(p))
+			return os.IsNotExist(err)
+		})
+	}
+	read := func(p string) string { t.Helper(); return run(t, "Get-Content -Raw -LiteralPath "+q(at(p))) }
+
+	// Listing downloads nothing.
+	out := run(t, "(Get-ChildItem -LiteralPath "+q(root)+" | Sort-Object Name | ForEach-Object Name) -join ','")
+	if out != "big.bin,docs,hello.txt" {
+		t.Fatalf("listing: %q", out)
+	}
+	if !onlineOnly(t, at("hello.txt")) || !onlineOnly(t, at("big.bin")) {
+		t.Fatal("listing downloaded files")
+	}
+	// Reading does.
+	if got := read("hello.txt"); got != "hello from the server" {
+		t.Fatalf("read %q", got)
+	}
+	sum := sha256.Sum256(big)
+	if got := run(t, "(Get-FileHash -Algorithm SHA256 -LiteralPath "+q(at("big.bin"))+").Hash"); !strings.EqualFold(got, hex.EncodeToString(sum[:])) {
+		t.Fatalf("9 MB download is wrong: %s", got)
+	}
+	if got := read("docs/deep/er.txt"); got != "deeper" {
+		t.Fatalf("read in a subfolder: %q", got)
+	}
+
+	// New file, edit, new folder.
+	run(t, "[IO.File]::WriteAllText("+q(at("new.txt"))+", 'made on the PC')")
+	serverHas("new.txt", "made on the PC")
+	run(t, "[IO.File]::WriteAllText("+q(at("hello.txt"))+", 'edited on the PC')")
+	serverHas("hello.txt", "edited on the PC")
+	run(t, "New-Item -ItemType Directory -Path "+q(at("made/inside"))+" | Out-Null; [IO.File]::WriteAllText("+q(at("made/inside/f.txt"))+", 'inside')")
+	serverHas("made/inside/f.txt", "inside")
+
+	// Rename a file and a folder.
+	run(t, "Rename-Item -LiteralPath "+q(at("new.txt"))+" -NewName 'renamed.txt'")
+	serverHas("renamed.txt", "made on the PC")
+	serverLacks("new.txt")
+	run(t, "Rename-Item -LiteralPath "+q(at("made"))+" -NewName 'moved'")
+	serverHas("moved/inside/f.txt", "inside")
+	serverLacks("made")
+
+	// The two ways editors save over a file.
+	run(t, "[IO.File]::WriteAllText("+q(at("~swap.tmp"))+", 'saved by replace'); [IO.File]::Replace("+q(at("~swap.tmp"))+", "+q(at("hello.txt"))+", [NullString]::Value)")
+	serverHas("hello.txt", "saved by replace")
+	run(t, "[IO.File]::WriteAllText("+q(at("save.tmp"))+", 'saved by move'); cmd /c move /y "+q(at("save.tmp"))+" "+q(at("renamed.txt"))+" | Out-Null")
+	serverHas("renamed.txt", "saved by move")
+
+	// Delete a file, then a folder with things in it.
+	run(t, "Remove-Item -LiteralPath "+q(at("renamed.txt")))
+	serverLacks("renamed.txt")
+	run(t, "Remove-Item -LiteralPath "+q(at("moved"))+" -Recurse -Force")
+	serverLacks("moved")
+
+	// "Free up space" and "Always keep on this device".
+	run(t, "attrib.exe +U -P "+q(at("big.bin")))
+	eventually(t, 60*time.Second, "the local copy to be released", func() bool { return onlineOnly(t, at("big.bin")) })
+	run(t, "attrib.exe +P -U "+q(at("big.bin")))
+	eventually(t, 90*time.Second, "the file to be downloaded", func() bool { return !onlineOnly(t, at("big.bin")) })
+
+	// Changes made on the server show up, and nothing deleted comes back.
+	write(t, srv("from-server.txt"), "added elsewhere")
+	write(t, srv("docs/notes.txt"), "notes, changed elsewhere")
+	must(t, os.Remove(srv("docs/deep/er.txt")))
+	eventually(t, 3*time.Minute, "server changes to appear", func() bool {
+		a, err1 := ps(t, "Get-Content -Raw -LiteralPath "+q(at("from-server.txt")))
+		b, err2 := ps(t, "Get-Content -Raw -LiteralPath "+q(at("docs/notes.txt")))
+		_, err3 := os.Lstat(at("docs/deep/er.txt"))
+		return err1 == nil && a == "added elsewhere" && err2 == nil && b == "notes, changed elsewhere" && os.IsNotExist(err3)
+	})
+	for _, gone := range []string{"new.txt", "renamed.txt", "made", "moved", "save.tmp", "~swap.tmp", "docs/deep/er.txt"} {
+		if _, err := os.Stat(srv(gone)); !os.IsNotExist(err) {
+			t.Errorf("%s is back on the server", gone)
+		}
+	}
+
+	// Disconnect and reconnect: same contents, nothing lost or duplicated.
+	must(t, c.Do(http.MethodPost, "/api/mounts/"+m.ID+"/disconnect", nil, nil))
+	eventually(t, 60*time.Second, "disconnect", func() bool { _, s := connected(); return s == "unmounted" })
+	must(t, c.Do(http.MethodPost, "/api/mounts/"+m.ID+"/connect", nil, nil))
+	eventually(t, 60*time.Second, "reconnect", func() bool { _, s := connected(); return s == "mounted" })
+	if got := read("hello.txt"); got != "saved by replace" {
+		t.Fatalf("after reconnect: %q", got)
+	}
+	time.Sleep(10 * time.Second) // the first sync after connecting
+	var names []string
+	must(t, filepath.WalkDir(server, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			r, _ := filepath.Rel(server, p)
+			names = append(names, filepath.ToSlash(r))
+		}
+		return err
+	}))
+	if got := strings.Join(names, ","); got != "big.bin,docs/notes.txt,from-server.txt,hello.txt" {
+		t.Fatalf("server ends with %s", got)
+	}
+
+	// Removing the drive leaves the server alone.
+	must(t, c.Do(http.MethodDelete, "/api/mounts/"+m.ID, nil, nil))
+	eventually(t, 60*time.Second, "removal", func() bool { _, err := os.Stat(at("hello.txt")); return err != nil })
+	if b, err := os.ReadFile(srv("hello.txt")); err != nil || string(b) != "saved by replace" {
+		t.Fatalf("removing the drive changed the server: %v %q", err, b)
+	}
+}
+
+func cloudDrives(t *testing.T, c *client.Client, home string, get func() status) {
+	t.Run("with a drive letter", func(t *testing.T) { cloudDrive(t, c, home, get, "lettered", "") })
+	t.Run("as a folder", func(t *testing.T) { cloudDrive(t, c, home, get, "foldered", filepath.Join(home, "mnt", "My Drive")) })
+}

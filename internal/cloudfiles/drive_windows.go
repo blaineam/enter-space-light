@@ -1,0 +1,787 @@
+//go:build windows && (amd64 || arm64)
+
+package cloudfiles
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rclone/rclone/cmd/mountlib"
+	rfs "github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/lib/encoder"
+	"github.com/rclone/rclone/vfs"
+	"golang.org/x/sys/windows"
+
+	"github.com/blaineam/enter-space-light/internal/cloudfiles/cfapi"
+	"github.com/blaineam/enter-space-light/internal/cloudfiles/engine"
+)
+
+const providerName = "Enter Space Light"
+
+// Timing.
+const (
+	settle       = 3 * time.Second // quiet time before a file is uploaded
+	debounce     = time.Second
+	retryFirst   = 5 * time.Second
+	retryMax     = 2 * time.Minute
+	fullPush     = 10 * time.Minute
+	answerWithin = 50 * time.Second // Windows gives up after a minute
+	fetchChunk   = 1 << 20
+	fetchAlign   = 4096
+)
+
+var (
+	mu       sync.Mutex
+	config   Config
+	assigned = map[string]string{} // mount point → drive ID
+	drives   = map[string]*drive{} // mount point → connected drive
+	once     sync.Once
+)
+
+// Register makes this package rclone's "cloudfiles" mount type.
+func Register(c Config) {
+	mu.Lock()
+	defer mu.Unlock()
+	if c.Logf == nil {
+		c.Logf = func(string, ...any) {}
+	}
+	if c.Changed == nil {
+		c.Changed = func() {}
+	}
+	if c.Notify == nil {
+		c.Notify = func(string, string) {}
+	}
+	config = c
+	once.Do(func() {
+		cfapi.ExposePlaceholders()
+		mountlib.AddRc(MountType, mount)
+	})
+}
+
+// Assign says which drive the next mount at mountPoint belongs to.
+func Assign(mountPoint, driveID string) {
+	mu.Lock()
+	defer mu.Unlock()
+	assigned[strings.ToUpper(mountPoint)] = driveID
+}
+
+// DriveStatus describes the drive connected at mountPoint.
+func DriveStatus(mountPoint string) (Status, bool) {
+	mu.Lock()
+	d := drives[strings.ToUpper(mountPoint)]
+	mu.Unlock()
+	if d == nil {
+		return Status{}, false
+	}
+	s := d.engine.Status()
+	return Status{Folder: d.folder.root, Pending: s.Pending, Errors: s.Errors}, true
+}
+
+// Supported explains why dir can't hold a drive, or returns nil.
+func Supported(dir string) error {
+	if err := cfapi.Available(); err != nil {
+		return err
+	}
+	vol := filepath.VolumeName(dir)
+	if len(vol) != 2 {
+		return fmt.Errorf("%s must be on a local drive", dir)
+	}
+	if strings.EqualFold(strings.TrimRight(dir, `\`), vol) {
+		return fmt.Errorf("a whole disk (%s) can't be a drive's folder; choose a folder", vol)
+	}
+	p, err := windows.UTF16PtrFromString(vol + `\`)
+	if err != nil {
+		return err
+	}
+	var name [32]uint16
+	if err := windows.GetVolumeInformation(p, nil, 0, nil, nil, nil, &name[0], uint32(len(name))); err != nil {
+		return fmt.Errorf("checking %s: %w", vol, err)
+	}
+	if t := windows.UTF16ToString(name[:]); t != "NTFS" {
+		return fmt.Errorf("%s is formatted as %s; Windows only supports this kind of drive on NTFS", vol, t)
+	}
+	return nil
+}
+
+// longName expands short names like RUNNER~1, which callbacks never use.
+func longName(p string) string {
+	in, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return p
+	}
+	buf := make([]uint16, 32768)
+	n, err := windows.GetLongPathName(in, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || int(n) >= len(buf) {
+		return p
+	}
+	return windows.UTF16ToString(buf[:n])
+}
+
+func isLetter(s string) bool {
+	s = strings.TrimSuffix(s, `\`)
+	return len(s) == 2 && s[1] == ':'
+}
+
+type drive struct {
+	folder *folder
+	engine *engine.Engine
+	conn   *cfapi.Connection
+	cfg    Config
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu      sync.Mutex
+	dirty   map[string]bool
+	all     bool
+	pulls   map[string]bool
+	fetches map[int64]map[int]context.CancelFunc
+	nextID  int
+	kick    chan struct{}
+	pullNow chan struct{}
+}
+
+func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, func() error, string, error) {
+	mu.Lock()
+	cfg := config
+	id := assigned[strings.ToUpper(mountPoint)]
+	mu.Unlock()
+	if cfg.StateDir == "" {
+		return nil, nil, "", errors.New("cloud drives aren't set up")
+	}
+	remoteFs := v.Fs()
+	remote := rfs.ConfigString(remoteFs)
+
+	letter, root := "", mountPoint
+	if isLetter(mountPoint) {
+		letter = strings.ToUpper(mountPoint[:2])
+		name := id
+		if name == "" {
+			name = stateKey(remote)
+		}
+		root = filepath.Join(cfg.RootDir, name)
+	}
+	root = filepath.Clean(root)
+	if err := Supported(root); err != nil {
+		return nil, nil, "", err
+	}
+	// Fail now, with a real reason, if the remote can't be listed.
+	ctx, cancel := context.WithCancel(context.Background())
+	listCtx, listCancel := context.WithTimeout(ctx, time.Minute)
+	_, err := remoteFs.List(listCtx, "")
+	listCancel()
+	if err != nil {
+		cancel()
+		return nil, nil, "", fmt.Errorf("listing the remote: %w", err)
+	}
+	// A drive whose folder or remote changed leaves its old folder behind.
+	for dir, o := range owned(cfg.StateDir, id) {
+		if !strings.EqualFold(o.Root, root) || o.Remote != remote {
+			if kept, err := cleanup(cfg, dir, o); err != nil || len(kept) > 0 {
+				cfg.Logf("old drive folder %s kept (%d files not uploaded) %v", o.Root, len(kept), err)
+			}
+		}
+	}
+	state, err := claimRoot(cfg.StateDir, root, remote, id)
+	if err != nil {
+		cancel()
+		return nil, nil, "", err
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		cancel()
+		return nil, nil, "", err
+	}
+	root = longName(root)
+	store, err := engine.OpenStore(filepath.Join(state, itemsFile))
+	if err != nil {
+		cancel()
+		return nil, nil, "", err
+	}
+	label := filepath.Base(root)
+	if err := cfapi.Register(root, providerName, cfg.Version, []byte(remote), guidFor("provider")); err != nil {
+		cancel()
+		return nil, nil, "", fmt.Errorf("registering %s with Windows: %w", root, err)
+	}
+	host, _ := os.Hostname()
+	f := newFolder(root)
+	d := &drive{
+		folder: f, cfg: cfg, ctx: ctx, cancel: cancel,
+		dirty: map[string]bool{}, pulls: map[string]bool{}, fetches: map[int64]map[int]context.CancelFunc{},
+		kick: make(chan struct{}, 1), pullNow: make(chan struct{}, 1),
+	}
+	d.engine = engine.New(engine.Config{
+		Fs: remoteFs, Local: f, Store: store, ReadOnly: v.Opt.ReadOnly,
+		Encoding: encoder.OS, Settle: settle, Device: host, Logf: cfg.Logf,
+	})
+	if d.conn, err = cfapi.Connect(root, d.handle); err != nil {
+		cancel()
+		return nil, nil, "", fmt.Errorf("connecting %s: %w", root, err)
+	}
+	w, err := watch(root, d.changed)
+	if err != nil {
+		_ = d.conn.Close()
+		cancel()
+		return nil, nil, "", err
+	}
+	actual := mountPoint
+	if letter != "" {
+		if err := substitute(letter, root); err != nil {
+			w.Close()
+			_ = d.conn.Close()
+			cancel()
+			return nil, nil, "", fmt.Errorf("giving the folder the letter %s: %w", letter, err)
+		}
+		actual = letter
+	}
+	if cfg.Explorer && letter == "" {
+		if err := addToExplorer(root, label); err != nil {
+			cfg.Logf("adding %s to Explorer's sidebar: %v", label, err)
+		}
+	}
+	mu.Lock()
+	drives[strings.ToUpper(actual)] = d
+	mu.Unlock()
+
+	d.wg.Add(2)
+	go d.pushLoop()
+	go d.pullLoop(remoteFs, time.Duration(v.Opt.DirCacheTime))
+
+	done := make(chan error, 1)
+	var stop sync.Once
+	unmount := func() error {
+		stop.Do(func() {
+			mu.Lock()
+			delete(drives, strings.ToUpper(actual))
+			mu.Unlock()
+			w.Close()
+			cancel()
+			finished := make(chan struct{})
+			go func() { d.wg.Wait(); close(finished) }()
+			select {
+			case <-finished:
+			case <-time.After(15 * time.Second):
+				cfg.Logf("%s: a transfer is still stopping", label)
+			}
+			if err := d.conn.Close(); err != nil {
+				cfg.Logf("disconnecting %s: %v", root, err)
+			}
+			if letter != "" {
+				unsubstitute(letter, root)
+			}
+			if cfg.Explorer && letter == "" {
+				removeFromExplorer(root)
+			}
+			_ = store.Save()
+			done <- nil
+		})
+		return nil
+	}
+	if letter != "" {
+		return done, unmount, actual, nil
+	}
+	return done, unmount, "", nil
+}
+
+// ---- background work ----
+
+func signal(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
+// changed notes that something in dir did.
+func (d *drive) changed(dir string, all bool) {
+	d.mu.Lock()
+	if all {
+		d.all = true
+	} else {
+		d.dirty[dir] = true
+	}
+	d.mu.Unlock()
+	signal(d.kick)
+}
+
+// take returns what changed since the last call.
+func (d *drive) take() (dirs []string, all bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for k := range d.dirty {
+		dirs = append(dirs, k)
+	}
+	all, d.all, d.dirty = d.all, false, map[string]bool{}
+	return dirs, all
+}
+
+func (d *drive) pushLoop() {
+	defer d.wg.Done()
+	retry := time.NewTimer(2 * time.Second) // first pass: what changed while away
+	defer retry.Stop()
+	periodic := time.NewTicker(fullPush)
+	defer periodic.Stop()
+	wait := retryFirst
+	for {
+		full := false
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-d.kick:
+			select {
+			case <-d.ctx.Done():
+				return
+			case <-time.After(debounce):
+			}
+		case <-retry.C:
+			full = true
+		case <-periodic.C:
+			full = true
+		}
+		dirs, all := d.take()
+		again := false
+		if full || all {
+			a, err := d.engine.PushAll(d.ctx)
+			again = a || err != nil
+			if err != nil && d.ctx.Err() == nil {
+				d.cfg.Logf("sync %s: %v", d.folder.root, err)
+			}
+		} else {
+			for _, dir := range dirs {
+				a, err := d.engine.Push(d.ctx, dir, false)
+				// A folder that has gone is not a problem.
+				again = again || a || err != nil && !errors.Is(err, fs.ErrNotExist)
+			}
+		}
+		d.cfg.Changed()
+		if again {
+			if !retry.Stop() {
+				select {
+				case <-retry.C:
+				default:
+				}
+			}
+			retry.Reset(wait)
+			wait = min(2*wait, retryMax)
+			if st := d.engine.Status(); len(st.Errors) == 0 {
+				wait = retryFirst
+			}
+		} else {
+			wait = retryFirst
+		}
+	}
+}
+
+// pullLoop looks for changes made elsewhere.
+func (d *drive) pullLoop(f rfs.Fs, interval time.Duration) {
+	defer d.wg.Done()
+	if interval < 30*time.Second {
+		interval = 30 * time.Second
+	}
+	if interval > 5*time.Minute {
+		interval = 5 * time.Minute
+	}
+	if notify := f.Features().ChangeNotify; notify != nil {
+		every := make(chan time.Duration, 1)
+		every <- time.Minute
+		notify(d.ctx, func(p string, kind rfs.EntryType) {
+			dir := path.Dir(p)
+			if dir == "." {
+				dir = ""
+			}
+			d.mu.Lock()
+			d.pulls[encodePath(dir)] = true
+			d.mu.Unlock()
+			signal(d.pullNow)
+		}, every)
+		interval = 15 * time.Minute // a backstop
+	}
+	t := time.NewTimer(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-t.C:
+			err := d.engine.PullAll(d.ctx)
+			if err != nil && d.ctx.Err() == nil {
+				d.cfg.Logf("refresh %s: %v", d.folder.root, err)
+			}
+			next := interval
+			// A second look soon confirms what has been removed.
+			if d.engine.Unconfirmed() {
+				next = 15 * time.Second
+			}
+			t.Reset(next)
+		case <-d.pullNow:
+			select {
+			case <-d.ctx.Done():
+				return
+			case <-time.After(debounce):
+			}
+			d.mu.Lock()
+			dirs := d.pulls
+			d.pulls = map[string]bool{}
+			d.mu.Unlock()
+			for dir := range dirs {
+				if !d.engine.Opened(dir) {
+					continue
+				}
+				if err := d.engine.Pull(d.ctx, dir); err != nil && d.ctx.Err() == nil {
+					d.cfg.Logf("refresh %q: %v", dir, err)
+				}
+			}
+			if d.engine.Unconfirmed() {
+				t.Reset(15 * time.Second)
+			}
+		}
+	}
+}
+
+func encodePath(p string) string {
+	if p == "" {
+		return ""
+	}
+	parts := strings.Split(p, "/")
+	for i := range parts {
+		parts[i] = encoder.OS.FromStandardName(parts[i])
+	}
+	return strings.Join(parts, "/")
+}
+
+// ---- Windows' requests ----
+
+// handle runs on a Windows thread and must not block.
+func (d *drive) handle(ev cfapi.Event) {
+	rel, inside := d.folder.rel(ev.Path)
+	switch ev.Type {
+	case cfapi.CallbackFetchData:
+		ctx, cancel := context.WithCancel(d.ctx)
+		d.mu.Lock()
+		d.nextID++
+		id := d.nextID
+		if d.fetches[ev.Key()] == nil {
+			d.fetches[ev.Key()] = map[int]context.CancelFunc{}
+		}
+		d.fetches[ev.Key()][id] = cancel
+		d.mu.Unlock()
+		go func() {
+			defer func() {
+				cancel()
+				d.mu.Lock()
+				delete(d.fetches[ev.Key()], id)
+				if len(d.fetches[ev.Key()]) == 0 {
+					delete(d.fetches, ev.Key())
+				}
+				d.mu.Unlock()
+			}()
+			d.fetch(ctx, ev, rel, inside)
+		}()
+	case cfapi.CallbackCancelFetchData:
+		d.mu.Lock()
+		for _, cancel := range d.fetches[ev.Key()] {
+			cancel()
+		}
+		d.mu.Unlock()
+	case cfapi.CallbackFetchPlaceholders:
+		go d.populate(ev, rel, inside)
+	case cfapi.CallbackNotifyDelete:
+		go d.delete(ev, rel, inside)
+	case cfapi.CallbackNotifyDeleteCompletion:
+		if inside {
+			d.engine.Settled(rel)
+			d.changed(parentDir(rel), false)
+		}
+	case cfapi.CallbackNotifyRename:
+		go d.rename(ev, rel, inside)
+	case cfapi.CallbackNotifyRenameCompletion:
+		// Path is the new place, Target the old one.
+		old, oldInside := d.folder.rel(ev.Target)
+		if oldInside {
+			d.engine.Settled(old)
+			d.changed(parentDir(old), false)
+		}
+		if inside {
+			d.engine.Settled(rel)
+			d.changed(parentDir(rel), false)
+		}
+	}
+}
+
+func parentDir(rel string) string {
+	if i := strings.LastIndex(rel, "/"); i >= 0 {
+		return rel[:i]
+	}
+	return ""
+}
+
+func (d *drive) fetch(ctx context.Context, ev cfapi.Event, rel string, inside bool) {
+	pos := ev.Offset
+	err := error(rfs.ErrorObjectNotFound)
+	if inside {
+		err = d.engine.Fetch(ctx, rel, ev.Offset, ev.Length, fetchAlign, fetchChunk, func(off int64, b []byte) error {
+			if err := cfapi.Transfer(ev.Request, off, b); err != nil {
+				return err
+			}
+			pos = off + int64(len(b))
+			return nil
+		})
+	}
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	d.cfg.Logf("download %q: %v", rel, err)
+	if left := ev.Offset + ev.Length - pos; left > 0 {
+		if err := cfapi.FailTransfer(ev.Request, pos, left, windows.STATUS_CLOUD_FILE_UNSUCCESSFUL); err != nil {
+			d.cfg.Logf("download %q: %v", rel, err)
+		}
+	}
+	signal(d.pullNow)
+}
+
+func (d *drive) populate(ev cfapi.Event, rel string, inside bool) {
+	ctx, cancel := context.WithTimeout(d.ctx, answerWithin)
+	defer cancel()
+	var (
+		shown []engine.Placeholder
+		err   = errors.New("outside the drive")
+	)
+	if inside {
+		shown, err = d.engine.Populate(ctx, rel)
+	}
+	if err != nil {
+		d.cfg.Logf("open folder %q: %v", rel, err)
+		_, _ = cfapi.TransferPlaceholders(ev.Request, nil, windows.STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE)
+		return
+	}
+	items := make([]cfapi.Item, len(shown))
+	for i, p := range shown {
+		items[i] = toItem(p)
+	}
+	each, err := cfapi.TransferPlaceholders(ev.Request, items, windows.STATUS_SUCCESS)
+	var made []engine.Placeholder
+	for i, p := range shown {
+		if i < len(each) && each[i] == nil {
+			made = append(made, p)
+		}
+	}
+	if err != nil {
+		d.cfg.Logf("open folder %q: %v", rel, err)
+		if len(made) == 0 {
+			return
+		}
+	}
+	d.engine.Populated(rel, made)
+	// Anything already there that we didn't make gets compared.
+	d.changed(rel, false)
+}
+
+func status(err error) windows.NTStatus {
+	switch {
+	case err == nil:
+		return windows.STATUS_SUCCESS
+	case errors.Is(err, engine.ErrBusy):
+		return windows.STATUS_CLOUD_FILE_IN_USE
+	case errors.Is(err, engine.ErrReadOnly), errors.Is(err, engine.ErrExists), errors.Is(err, engine.ErrRemoteChanged), errors.Is(err, errCopyInstead):
+		return windows.STATUS_CLOUD_FILE_ACCESS_DENIED
+	}
+	return windows.STATUS_CLOUD_FILE_UNSUCCESSFUL
+}
+
+func (d *drive) refused(what, rel string, err error) {
+	d.cfg.Logf("%s %q refused: %v", what, rel, err)
+	d.cfg.Notify("Couldn't "+what+" "+path.Base(rel), err.Error())
+	d.mu.Lock()
+	d.pulls[parentDir(rel)] = true
+	d.mu.Unlock()
+	signal(d.pullNow)
+}
+
+func (d *drive) delete(ev cfapi.Event, rel string, inside bool) {
+	var err error
+	switch {
+	case !inside || ev.Flags&cfapi.DeleteIsUndelete != 0 || d.folder.isOurs(rel):
+	case rel == "":
+		err = errors.New("disconnect the drive in Enter Space Light instead of deleting its folder")
+	default:
+		ctx, cancel := context.WithTimeout(d.ctx, answerWithin)
+		defer cancel()
+		err = d.engine.Delete(ctx, rel, ev.Flags&cfapi.DeleteIsDirectory != 0)
+		if err != nil {
+			d.refused("delete", rel, err)
+		}
+	}
+	if aerr := cfapi.AckDelete(ev.Request, status(err)); aerr != nil {
+		d.cfg.Logf("delete %q: %v", rel, aerr)
+	}
+}
+
+var errCopyInstead = errors.New("some of it hasn't been downloaded to this PC; copy it instead of moving it, or delete it with Shift+Delete")
+
+func (d *drive) rename(ev cfapi.Event, rel string, inside bool) {
+	to, toInside := d.folder.rel(ev.Target)
+	isDir := ev.Flags&cfapi.RenameIsDirectory != 0
+	ctx, cancel := context.WithTimeout(d.ctx, answerWithin)
+	defer cancel()
+	var err error
+	switch {
+	case !inside: // moved in from outside: the next push uploads it
+	case d.folder.isOurs(rel):
+	case rel == "":
+		err = errors.New("disconnect the drive in Enter Space Light instead of moving its folder")
+	case toInside:
+		err = d.engine.Rename(ctx, rel, to, isDir)
+	default:
+		err = d.moveOut(ctx, rel, isDir)
+	}
+	if err != nil {
+		d.refused("move", rel, err)
+	}
+	if aerr := cfapi.AckRename(ev.Request, status(err)); aerr != nil {
+		d.cfg.Logf("move %q: %v", rel, aerr)
+	}
+}
+
+// moveOut handles a move out of the drive (including to the Recycle Bin).
+// The server's copy may only go if what is being moved is really here.
+func (d *drive) moveOut(ctx context.Context, rel string, isDir bool) error {
+	var items []string
+	var dirs []bool
+	var walk func(rel string, isDir bool) error
+	walk = func(rel string, isDir bool) error {
+		if isDir {
+			if !d.engine.Opened(rel) {
+				return errCopyInstead
+			}
+			children, err := d.folder.List(rel)
+			if err != nil {
+				return err
+			}
+			for _, c := range children {
+				if err := walk(rel+"/"+c.Name, c.Dir); err != nil {
+					return err
+				}
+			}
+		} else {
+			e, ok, err := d.folder.Stat(rel)
+			if err != nil {
+				return err
+			}
+			if !ok || !e.OnDisk {
+				return errCopyInstead
+			}
+		}
+		items, dirs = append(items, rel), append(dirs, isDir)
+		return nil
+	}
+	if err := walk(rel, isDir); err != nil {
+		return err
+	}
+	for i, item := range items {
+		if err := d.engine.Delete(ctx, item, dirs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---- removing drives ----
+
+// RemoveAll does what Remove does for every drive, for uninstalling.
+func RemoveAll() (kept []string, err error) {
+	mu.Lock()
+	cfg := config
+	mu.Unlock()
+	entries, rerr := os.ReadDir(cfg.StateDir)
+	if errors.Is(rerr, os.ErrNotExist) {
+		return nil, nil
+	}
+	if rerr != nil {
+		return nil, rerr
+	}
+	for _, e := range entries {
+		dir := filepath.Join(cfg.StateDir, e.Name())
+		o, oerr := readOwner(dir)
+		if oerr != nil {
+			continue
+		}
+		k, cerr := cleanup(cfg, dir, o)
+		for _, rel := range k {
+			kept = append(kept, filepath.Join(o.Root, rel))
+		}
+		if cerr != nil && err == nil {
+			err = cerr
+		}
+	}
+	return kept, err
+}
+
+// ---- removing one ----
+
+// Remove takes away a deleted drive's folder: placeholders go, anything not
+// uploaded stays. kept lists what stayed.
+func Remove(driveID string) (kept []string, err error) {
+	mu.Lock()
+	cfg := config
+	mu.Unlock()
+	for dir, o := range owned(cfg.StateDir, driveID) {
+		k, e := cleanup(cfg, dir, o)
+		kept = append(kept, k...)
+		if e != nil && err == nil {
+			err = e
+		}
+	}
+	return kept, err
+}
+
+func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
+	if _, err := os.Stat(o.Root); errors.Is(err, os.ErrNotExist) {
+		return nil, os.RemoveAll(stateDir)
+	}
+	f := newFolder(longName(o.Root))
+	var clear func(dir string)
+	clear = func(dir string) {
+		entries, lerr := f.List(dir)
+		if lerr != nil {
+			// A folder that was never opened can't be listed while
+			// disconnected; there is nothing of the user's in it.
+			return
+		}
+		for _, e := range entries {
+			rel := strings.TrimPrefix(dir+"/"+e.Name, "/")
+			switch {
+			case e.Dir:
+				clear(rel)
+				if e.State != engine.StateNew {
+					_ = f.Evict(rel) // only if empty
+				}
+			case e.State == engine.StateSynced:
+				if everr := f.Evict(rel); everr != nil {
+					kept = append(kept, rel)
+				}
+			default:
+				kept = append(kept, rel)
+			}
+		}
+	}
+	clear("")
+	removeFromExplorer(o.Root)
+	if err := cfapi.Unregister(o.Root); err != nil {
+		return kept, err
+	}
+	if len(kept) > 0 {
+		// The folder now holds ordinary files; forget it was a drive.
+		return kept, os.RemoveAll(stateDir)
+	}
+	if err := os.Remove(o.Root); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return kept, err
+	}
+	return nil, os.RemoveAll(stateDir)
+}

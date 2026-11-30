@@ -23,6 +23,7 @@ import (
 
 	"github.com/blaineam/enter-space-light/internal/android"
 	"github.com/blaineam/enter-space-light/internal/backup"
+	"github.com/blaineam/enter-space-light/internal/cloudfiles"
 	"github.com/blaineam/enter-space-light/internal/desktop"
 	"github.com/blaineam/enter-space-light/internal/jobs"
 	"github.com/blaineam/enter-space-light/internal/lock"
@@ -189,6 +190,16 @@ func Start(o Options) (_ *Daemon, err error) {
 	if notice != "" {
 		logf("%s", notice)
 	}
+
+	cloudfiles.Register(cloudfiles.Config{
+		StateDir: filepath.Join(paths.StateDir(), "drives"),
+		RootDir:  filepath.Join(paths.StateDir(), "drive-files"),
+		Version:  version.Version,
+		Explorer: !paths.Sandboxed(),
+		Logf:     logf,
+		Notify:   desktop.Notify,
+		Changed:  d.hub.notify,
+	})
 
 	d.mounts = mounts.New(mounts.Config{
 		RC: d.rc, Store: store, Platform: mounts.OSPlatform{}, GOOS: runtime.GOOS,
@@ -406,11 +417,12 @@ func (d *Daemon) trayModel() tray.Model {
 		}
 	}
 	failed := d.failures.Load()
-	m.Alert = trouble > 0 || failed > 0 || m.Locked || (runtime.GOOS == "windows" && !winfsp.Installed())
+	needWinFsp := runtime.GOOS == "windows" && doc.UsesWinFsp() && !winfsp.Installed()
+	m.Alert = trouble > 0 || failed > 0 || m.Locked || needWinFsp
 	switch {
 	case m.Locked:
 		m.Status = "rclone.conf is locked — open to unlock"
-	case runtime.GOOS == "windows" && !winfsp.Installed():
+	case needWinFsp:
 		m.Status = "WinFsp needed — open to install"
 	case trouble > 0:
 		m.Status = fmt.Sprintf("%d drive(s) need attention", trouble)

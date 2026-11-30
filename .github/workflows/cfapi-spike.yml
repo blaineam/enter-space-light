@@ -2,17 +2,26 @@ name: cfapi spike
 on:
   push:
     branches: [windows-cloudfiles]
-    paths: [.github/workflows/cfapi-spike.yml, internal/cloudfiles/cfapi/layout.c]
 permissions:
   contents: read
+concurrency:
+  group: cfapi-spike
+  cancel-in-progress: true
 jobs:
-  layout:
+  builtin-drive:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Compile against the SDK header and print
-        shell: cmd
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Unit tests
+        run: go test -count=1 ./internal/cloudfiles/...
+      - name: The built-in drive, without WinFsp
+        shell: pwsh
+        env:
+          ESL_E2E_CLOUD: "1"
+          CGO_ENABLED: "0"
         run: |
-          for /f "usebackq delims=" %%i in (`"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
-          cl /nologo internal\cloudfiles\cfapi\layout.c /Fe:layout.exe || exit /b 1
-          layout.exe
+          if (Test-Path "C:\Program Files (x86)\WinFsp") { throw "WinFsp is installed; this run must prove it isn't needed" }
+          go test -tags e2e,cmount -count=1 -timeout 12m -run "TestE2E" -v ./internal/daemon
