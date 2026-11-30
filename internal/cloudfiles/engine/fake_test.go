@@ -33,6 +33,8 @@ type memLocal struct {
 	busy  map[string]bool
 	// onOpen runs after a file is opened for upload (to change it mid-way).
 	onClose func(rel string)
+	// beforeCreate runs between a listing and its placeholders.
+	beforeCreate func()
 }
 
 func newLocal(t *testing.T) *memLocal {
@@ -70,15 +72,20 @@ func (m *memLocal) Stat(rel string) (engine.Entry, bool, error) {
 	return m.entry(rel, n), true, nil
 }
 
-func (m *memLocal) Create(dir string, items []engine.Placeholder) error {
-	for _, p := range items {
+func (m *memLocal) Create(dir string, items []engine.Placeholder) ([]bool, error) {
+	if m.beforeCreate != nil {
+		m.beforeCreate()
+	}
+	made := make([]bool, len(items))
+	for i, p := range items {
 		rel := path.Join(dir, p.Name)
 		if _, ok := m.nodes[rel]; ok {
 			continue
 		}
+		made[i] = true
 		m.nodes[rel] = &node{dir: p.Dir, size: p.Size, mod: p.ModTime, state: engine.StateSynced}
 	}
-	return nil
+	return made, nil
 }
 
 func (m *memLocal) guard(rel string) (*node, error) {

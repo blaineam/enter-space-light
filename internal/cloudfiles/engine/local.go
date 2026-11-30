@@ -101,9 +101,9 @@ type Local interface {
 	List(dir string) ([]Entry, error)
 	// Stat describes one item; ok is false if there is nothing there.
 	Stat(rel string) (e Entry, ok bool, err error)
-	// Create adds placeholders to dir. An item that already exists is left
-	// as it is.
-	Create(dir string, items []Placeholder) error
+	// Create adds placeholders to dir and says which it made. An item that
+	// already exists is left as it is and reported as not made.
+	Create(dir string, items []Placeholder) (made []bool, err error)
 	// Refresh gives a synced file new size and time and drops its content,
 	// only if it is still synced.
 	Refresh(rel string, p Placeholder) error

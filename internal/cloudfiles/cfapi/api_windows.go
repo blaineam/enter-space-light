@@ -117,6 +117,10 @@ func metadata(it Item) fsMetadata {
 	return m
 }
 
+// notReached is what a result holds until Windows writes it, so an item it
+// never got to doesn't count as made.
+const notReached = int32(-0x7fffbffb) // E_FAIL
+
 func infos(items []Item) ([]placeholderCreateInfo, []*uint16, error) {
 	out := make([]placeholderCreateInfo, len(items))
 	names := make([]*uint16, len(items))
@@ -130,7 +134,7 @@ func infos(items []Item) ([]placeholderCreateInfo, []*uint16, error) {
 		if len(id) == 0 {
 			id = []byte{0}
 		}
-		out[i] = placeholderCreateInfo{RelativeFileName: n, Metadata: metadata(it), FileIdentity: &id[0], FileIdentityLength: uint32(len(id)), Flags: createFlagMarkInSync}
+		out[i] = placeholderCreateInfo{RelativeFileName: n, Metadata: metadata(it), FileIdentity: &id[0], FileIdentityLength: uint32(len(id)), Flags: createFlagMarkInSync, Result: notReached}
 	}
 	return out, names, nil
 }
@@ -275,6 +279,8 @@ type Event struct {
 	Flags uint32
 	// FetchData: the range needed.
 	Offset, Length int64
+	// FileSize is the size of the file the callback is about.
+	FileSize int64
 	// Rename: the new full path. RenameCompletion: the old one.
 	Target string
 }
@@ -324,7 +330,7 @@ func dispatch(typ uint32, info *callbackInfo, params unsafe.Pointer) {
 	if h == nil {
 		return
 	}
-	ev := Event{Type: typ, Request: Request{connection: info.ConnectionKey, transferKey: info.TransferKey, requestKey: info.RequestKey}, Path: fullPath(info.VolumeDosName, info.NormalizedPath)}
+	ev := Event{Type: typ, FileSize: info.FileSize, Request: Request{connection: info.ConnectionKey, transferKey: info.TransferKey, requestKey: info.RequestKey}, Path: fullPath(info.VolumeDosName, info.NormalizedPath)}
 	switch typ {
 	case CallbackFetchData:
 		p := (*fetchDataParams)(params)

@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
@@ -24,19 +27,55 @@ import (
 // server can't store ours: the one it reports still changes with the file.
 // (Drives are opened with rclone's use_server_modtime, so remotes where our
 // own time is slow to read answer from the listing instead of dropping it.)
+// Compare prints with samePrint, never as strings.
 func (e *Engine) print(ctx context.Context, o fs.Object) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d,%d", o.Size(), o.ModTime(ctx).UnixNano())
+	sum := ""
 	f := o.Fs()
 	if !f.Features().SlowHash {
 		if ht := f.Hashes().GetOne(); ht != hash.None {
-			if sum, err := o.Hash(ctx, ht); err == nil && sum != "" {
-				b.WriteString("," + sum)
-			}
+			sum, _ = o.Hash(ctx, ht)
 		}
 	}
-	return b.String()
+	return fmt.Sprintf("%d,%d,%s", o.Size(), o.ModTime(ctx).UnixNano(), sum)
 }
+
+// samePrint reports whether two prints are of the same version. A listing and
+// a direct question about one file don't always agree on the time: S3 lists
+// milliseconds and answers whole seconds. So times less than a second apart
+// match, and a checksum both have settles it.
+func samePrint(a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, y := strings.SplitN(a, ",", 3), strings.SplitN(b, ",", 3)
+	if len(x) != 3 || len(y) != 3 || x[0] != y[0] {
+		return false
+	}
+	if x[2] != "" && y[2] != "" {
+		return x[2] == y[2]
+	}
+	t, err1 := strconv.ParseInt(x[1], 10, 64)
+	u, err2 := strconv.ParseInt(y[1], 10, 64)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	d := time.Duration(t - u)
+	return d < time.Second && d > -time.Second
+}
+
+// settled is the server's own account of a file just written: some backends
+// hand back an object carrying our time rather than theirs. It is only used
+// if it is evidently the same file.
+func (e *Engine) settled(ctx context.Context, written fs.Object) fs.Object {
+	o, err := e.c.Fs.NewObject(ctx, written.Remote())
+	if err != nil || o.Size() != written.Size() {
+		return written
+	}
+	return o
+}
+
+// finishWithin bounds work that carries on after Windows stops waiting.
+const finishWithin = 10 * time.Minute
 
 // move renames a server file to a name nothing else has.
 func (e *Engine) move(ctx context.Context, src fs.Object, remote string) (fs.Object, error) {
@@ -50,15 +89,64 @@ func (e *Engine) move(ctx context.Context, src fs.Object, remote string) (fs.Obj
 	return o, nil
 }
 
+// look asks what is at a name. free is true only when the server says there
+// is nothing: not knowing isn't the same.
+func (e *Engine) look(ctx context.Context, remote string) (o fs.Object, free bool) {
+	o, err := e.c.Fs.NewObject(ctx, remote)
+	if err == nil {
+		return o, false
+	}
+	return nil, errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, fs.ErrorDirNotFound)
+}
+
+// tryMove is move for when an error may not mean nothing happened (the reply
+// can be lost). It reports success if the file is evidently at the new name.
+func (e *Engine) tryMove(ctx context.Context, src fs.Object, remote string) (fs.Object, error) {
+	from, size := src.Remote(), src.Size()
+	o, err := e.move(ctx, src, remote)
+	if err == nil {
+		return o, nil
+	}
+	if _, gone := e.look(ctx, from); gone {
+		if there, _ := e.look(ctx, remote); there != nil && there.Size() == size {
+			return there, nil
+		}
+	}
+	return nil, err
+}
+
+// putBack returns a set-aside file to its name, but only if nothing is there:
+// moving it onto something could destroy that.
+func (e *Engine) putBack(ctx context.Context, aside fs.Object, name string) bool {
+	if _, free := e.look(ctx, name); !free {
+		return false
+	}
+	_, err := e.tryMove(ctx, aside, name)
+	return err == nil
+}
+
 // spare makes a name next to remote, for a file that is briefly set aside.
 // It is an ordinary visible name: if the app dies at the wrong moment the
 // file is there to be seen.
 func spare(remote, why string) string {
-	ext := path.Ext(remote)
-	if ext == path.Base(remote) {
+	dir, name := path.Split(remote)
+	ext := path.Ext(name)
+	if ext == name || len(ext) > 20 {
 		ext = ""
 	}
-	return fmt.Sprintf("%s (%s %s)%s", strings.TrimSuffix(remote, ext), why, random.String(6), ext)
+	return fmt.Sprintf("%s%s (%s %s)%s", dir, shorten(strings.TrimSuffix(name, ext), 180), why, random.String(6), ext)
+}
+
+// shorten cuts a name to at most n bytes, between characters, so that adding
+// to it doesn't make one the server refuses.
+func shorten(name string, n int) string {
+	if len(name) <= n {
+		return name
+	}
+	for n > 0 && !utf8.RuneStart(name[n]) {
+		n--
+	}
+	return name[:n]
 }
 
 // replace moves src to remote in place of old. rclone's own move deletes the
@@ -68,15 +156,17 @@ func (e *Engine) replace(ctx context.Context, src fs.Object, remote string, old 
 		return e.move(ctx, src, remote)
 	}
 	// Once started, see it through even if Windows stops waiting.
-	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishWithin)
+	defer cancel()
 	oldName := old.Remote()
-	aside, err := e.move(ctx, old, spare(oldName, "previous version"))
+	asideName := spare(oldName, "previous version")
+	aside, err := e.tryMove(ctx, old, asideName)
 	if err != nil {
 		return nil, err
 	}
-	moved, err := e.move(ctx, src, remote)
+	moved, err := e.tryMove(ctx, src, remote)
 	if err != nil {
-		if _, rerr := e.move(ctx, aside, oldName); rerr != nil {
+		if !e.putBack(ctx, aside, oldName) {
 			return nil, fmt.Errorf("%w; the old version is on the server as %q", err, aside.Remote())
 		}
 		return nil, err
@@ -90,15 +180,16 @@ func (e *Engine) replace(ctx context.Context, src fs.Object, remote string, old 
 // renameCase changes only the capitals of a name, in two steps for servers
 // that think both names are the same file.
 func (e *Engine) renameCase(ctx context.Context, src fs.Object, remote string) (fs.Object, error) {
-	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishWithin)
+	defer cancel()
 	oldName := src.Remote()
-	tmp, err := e.move(ctx, src, spare(remote, "renaming"))
+	tmp, err := e.tryMove(ctx, src, spare(remote, "renaming"))
 	if err != nil {
 		return nil, err
 	}
-	moved, err := e.move(ctx, tmp, remote)
+	moved, err := e.tryMove(ctx, tmp, remote)
 	if err != nil {
-		if _, rerr := e.move(ctx, tmp, oldName); rerr != nil {
+		if !e.putBack(ctx, tmp, oldName) {
 			return nil, fmt.Errorf("%w; the file is on the server as %q", err, tmp.Remote())
 		}
 		return nil, err
@@ -180,7 +271,8 @@ func (e *Engine) upload(ctx context.Context, rel, remote string, existing *remot
 	var obj fs.Object
 	var matches bool
 	if viaTemp {
-		target := remote + "." + random.String(6) + partSuffix
+		dir, name := path.Split(remote)
+		target := dir + shorten(name, 200) + "." + random.String(6) + partSuffix
 		obj, matches, err = e.send(ctx, src, target, src, nil)
 		if err == nil && !matches {
 			err = errors.New("the upload arrived damaged")
@@ -204,7 +296,7 @@ func (e *Engine) upload(ctx context.Context, rel, remote string, existing *remot
 	e.gen.Add(1)
 	// The record is what the server now has, even if the file changed again
 	// here: otherwise the next upload would look like a conflict.
-	e.c.Store.Put(rel, Record{Print: e.print(ctx, obj)})
+	e.c.Store.Put(rel, Record{Print: e.print(ctx, e.settled(ctx, obj))})
 	if err := e.c.Store.Save(); err != nil {
 		return err
 	}

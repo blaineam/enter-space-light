@@ -244,8 +244,9 @@ func exists(err error) bool {
 	return errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_FILE_EXISTS)
 }
 
-func (f *folder) Create(dir string, items []engine.Placeholder) error {
+func (f *folder) Create(dir string, items []engine.Placeholder) ([]bool, error) {
 	const batch = 500
+	made := make([]bool, 0, len(items))
 	for len(items) > 0 {
 		n := min(batch, len(items))
 		cs := make([]cfapi.Item, n)
@@ -254,18 +255,23 @@ func (f *folder) Create(dir string, items []engine.Placeholder) error {
 		}
 		each, err := cfapi.CreatePlaceholders(f.abs(dir), cs)
 		bad := 0
-		for i, e := range each {
+		for i := range cs {
+			var e error
+			if i < len(each) {
+				e = each[i]
+			}
+			made = append(made, i < len(each) && e == nil)
 			if e != nil && !exists(e) {
 				bad++
 				err = fmt.Errorf("creating %q: %w", cs[i].Name, e)
 			}
 		}
 		if err != nil && (bad > 0 || !exists(err)) {
-			return translate(err)
+			return nil, translate(err)
 		}
 		items = items[n:]
 	}
-	return nil
+	return made, nil
 }
 
 // guard opens rel so that nothing else can touch it, and checks it is still

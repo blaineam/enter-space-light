@@ -15,7 +15,7 @@ func tellKept(paths []string) {
 	if len(shown) > 10 {
 		shown = shown[:10]
 	}
-	msg := fmt.Sprintf("%d files that were never uploaded have been kept on this PC:\n\n%s", len(paths), strings.Join(shown, "\n"))
+	msg := fmt.Sprintf("%d files that were never uploaded have been kept on this PC (one that was only partly downloaded may be incomplete):\n\n%s", len(paths), strings.Join(shown, "\n"))
 	if len(paths) > len(shown) {
 		msg += "\n…and more in the same folders."
 	}

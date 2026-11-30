@@ -46,7 +46,7 @@ func newRig(t *testing.T, mod ...func(*engine.Config)) *rig {
 	r := &rig{t: t, root: root, local: local, e: engine.New(c), store: store}
 	local.fetch = func(rel string) ([]byte, error) {
 		var b bytes.Buffer
-		err := r.e.Fetch(ctx, rel, 0, -1, 4096, 1<<20, func(_ int64, p []byte) error { b.Write(p); return nil })
+		err := r.e.Fetch(ctx, rel, -1, 0, -1, 4096, 1<<20, func(_ int64, p []byte) error { b.Write(p); return nil })
 		return b.Bytes(), err
 	}
 	return r
@@ -128,7 +128,7 @@ func (r *rig) open(dir string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := r.local.Create(dir, shown); err != nil {
+	if _, err := r.local.Create(dir, shown); err != nil {
 		r.t.Fatal(err)
 	}
 	r.e.Populated(dir, shown)
@@ -537,7 +537,7 @@ func TestFetchRanges(t *testing.T) {
 	r.open("")
 	var got bytes.Buffer
 	first := int64(-1)
-	err := r.e.Fetch(ctx, "big.bin", 5000, 100, 4096, 10000, func(off int64, b []byte) error {
+	err := r.e.Fetch(ctx, "big.bin", int64(len(data)), 5000, 100, 4096, 10000, func(off int64, b []byte) error {
 		if first < 0 {
 			first = off
 		}

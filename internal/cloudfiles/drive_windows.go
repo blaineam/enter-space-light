@@ -548,7 +548,7 @@ func (d *drive) fetch(ctx context.Context, ev cfapi.Event, rel string, inside bo
 	pos := ev.Offset
 	err := error(rfs.ErrorObjectNotFound)
 	if inside {
-		err = d.engine.Fetch(ctx, rel, ev.Offset, ev.Length, fetchAlign, fetchChunk, func(off int64, b []byte) error {
+		err = d.engine.Fetch(ctx, rel, ev.FileSize, ev.Offset, ev.Length, fetchAlign, fetchChunk, func(off int64, b []byte) error {
 			if err := cfapi.Transfer(ev.Request, off, b); err != nil {
 				return err
 			}

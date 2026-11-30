@@ -48,7 +48,7 @@ func TestShortDownloadFails(t *testing.T) {
 	r := newRig(t)
 	r.put("a.txt", "tiny")
 	r.open("")
-	err := r.e.Fetch(ctx, "a.txt", 0, 4096, 4096, 4096, func(int64, []byte) error { return nil })
+	err := r.e.Fetch(ctx, "a.txt", -1, 0, 4096, 4096, 4096, func(int64, []byte) error { return nil })
 	if !errors.Is(err, engine.ErrStale) {
 		t.Fatalf("got %v", err)
 	}
@@ -88,13 +88,13 @@ func TestAFailedUploadCheckNeverDeletesTheServersFile(t *testing.T) {
 	r.put("doc.txt", "original")
 	r.open("")
 	r.local.write("doc.txt", "my edit")
-	for range 3 {
+	for range 8 {
 		if _, err := r.e.PushAll(ctx); err != nil {
 			t.Fatal(err)
 		}
 		r.pull()
 	}
-	// One upload, still there; not repeated, not deleted.
+	// Still there: never deleted, and only retried a few times.
 	r.wantServer(map[string]string{"doc.txt": "my edit [stamped by the server]"})
 	if r.local.read("doc.txt") != "my edit" || r.local.nodes["doc.txt"].state == engine.StateSynced {
 		t.Fatal("this PC's copy must be kept, and not marked synced")
@@ -351,4 +351,120 @@ func TestReopenAfterLostRecords(t *testing.T) {
 	r.put("new.txt", "added since")
 	r.pull()
 	r.wantLocal("a.txt", "new.txt")
+}
+
+// A move that happens but whose reply is lost must not be "rolled back" onto
+// its own result.
+func TestLostReplyNeverDestroysBothFiles(t *testing.T) {
+	for _, lose := range []string{"keep.txt", "README.txt"} {
+		t.Run(lose, func(t *testing.T) {
+			r := newRig(t, func(c *engine.Config) {
+				real, once := c.Fs.Features().Move, false
+				c.Fs.Features().Move = func(ctx context.Context, src fs.Object, to string) (fs.Object, error) {
+					o, err := real(ctx, src, to)
+					if to == lose && !once {
+						once = true
+						return nil, errors.New("the connection dropped")
+					}
+					return o, err
+				}
+			})
+			from := "src.txt"
+			if lose == "README.txt" {
+				from = "readme.txt"
+			}
+			r.put(from, "source content")
+			if from == "src.txt" {
+				r.put("keep.txt", "destination")
+			}
+			r.open("")
+			_ = r.e.Rename(ctx, from, lose, false)
+			got := r.server()
+			if got[lose] != "source content" {
+				t.Fatalf("the source is gone: %v", got)
+			}
+		})
+	}
+}
+
+func TestAFileSavedWhileListingIsNotGivenTheServersHistory(t *testing.T) {
+	r := newRig(t)
+	r.put("seed.txt", "s")
+	r.open("")
+	r.put("report.txt", "the server's report, never seen here")
+	r.local.beforeCreate = func() {
+		r.local.beforeCreate = nil
+		r.local.write("report.txt", "just saved on this PC")
+	}
+	r.pull()
+	r.push()
+	got := r.server()
+	if got["report.txt"] != "the server's report, never seen here" || len(got) != 3 {
+		t.Fatalf("both must survive: %v", got)
+	}
+}
+
+func TestRenamingToAnUnsyncedNameIsRefused(t *testing.T) {
+	r := newRig(t)
+	r.put("thesis.docx", "years of work")
+	r.open("")
+	for _, to := range []string{"thesis.docx.partial", "thesis.docx.tmp", "thesis.crdownload", "thumbs.db"} {
+		if err := r.e.Rename(ctx, "thesis.docx", to, false); !errors.Is(err, engine.ErrUnsyncedName) {
+			t.Fatalf("%s: %v", to, err)
+		}
+	}
+	for _, save := range []string{"~WRL0005.tmp", "A1B2C3D4.tmp", "thesis.docx~RF3f2a1.TMP"} {
+		if err := r.e.Rename(ctx, "thesis.docx", save, false); err != nil {
+			t.Fatalf("an editor's save step %s: %v", save, err)
+		}
+	}
+	r.wantServer(map[string]string{"thesis.docx": "years of work"})
+}
+
+func TestPullKeepsADownloadedFileWithNoRecord(t *testing.T) {
+	r := newRig(t)
+	r.put("a.txt", "first")
+	r.open("")
+	r.local.read("a.txt")
+	r.store.Forget("a.txt") // as after a half-finished move out
+	r.put("a.txt", "someone else's different text")
+	r.pull()
+	if r.local.nodes["a.txt"] == nil || string(r.local.nodes["a.txt"].data) != "first" {
+		t.Fatal("the only copy was released")
+	}
+	r.push()
+	var all []string
+	for _, v := range r.server() {
+		all = append(all, v)
+	}
+	if len(all) != 2 || !strings.Contains(strings.Join(all, "|"), "first") {
+		t.Fatalf("both must survive: %v", r.server())
+	}
+}
+
+func TestClutterDoesNotBringADeletedFolderBack(t *testing.T) {
+	r := newRig(t)
+	r.put("d/report.docx", "r")
+	r.put("keep.txt", "k")
+	r.open("")
+	r.open("d")
+	r.local.write("d/desktop.ini", "windows clutter")
+	r.local.write("d/~$report.docx", "lock")
+	_ = os.RemoveAll(filepath.Join(r.root, "d"))
+	for range 4 {
+		r.pull()
+		r.push()
+	}
+	if _, err := os.Stat(filepath.Join(r.root, "d")); err == nil {
+		t.Fatal("the folder came back")
+	}
+}
+
+func TestDownloadOfAnotherSizeIsRefusedWithoutARecord(t *testing.T) {
+	r := newRig(t)
+	r.put("a.txt", "much longer than the placeholder")
+	err := r.e.Fetch(ctx, "a.txt", 2, 0, 2, 4096, 4096, func(int64, []byte) error { return nil })
+	if !errors.Is(err, engine.ErrStale) {
+		t.Fatalf("got %v", err)
+	}
 }
