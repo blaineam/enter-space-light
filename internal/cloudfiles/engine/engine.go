@@ -92,7 +92,6 @@ type Engine struct {
 	// deleting holds approved deletes not yet seen to happen.
 	deleting map[string]deletion
 	deletes  int
-	deleteMu sync.Mutex // one round of committing at a time
 	// aside holds saves in progress, by the original's path.
 	aside map[string]abandoned
 }
@@ -1015,6 +1014,12 @@ func (e *Engine) Delete(ctx context.Context, rel string, isDir bool) (err error)
 		}
 		_ = e.c.Store.Save()
 	}()
+	return e.deleteNow(ctx, rel, isDir, "")
+}
+
+// deleteNow removes rel from the server. version, if given, is the only file
+// version that may go. The caller holds the claim and the lock.
+func (e *Engine) deleteNow(ctx context.Context, rel string, isDir bool, version string) error {
 	if Ignored(path.Base(rel), isDir) {
 		return nil
 	}
@@ -1063,7 +1068,7 @@ func (e *Engine) Delete(ctx context.Context, rel string, isDir bool) (err error)
 		e.c.Store.Forget(rel)
 		return nil
 	}
-	if !known || !samePrint(rec.Print, e.print(ctx, r.obj)) {
+	if !known || !samePrint(rec.Print, e.print(ctx, r.obj)) || version != "" && !samePrint(version, e.print(ctx, r.obj)) {
 		return ErrRemoteChanged
 	}
 	if err := operations.DeleteFile(ctx, r.obj); err != nil {
@@ -1108,6 +1113,16 @@ func (e *Engine) Rename(ctx context.Context, from, to string, isDir bool) (err e
 		}
 		_ = e.c.Store.Save()
 	}()
+
+	// Deletes that have already happened here, at either end, go first: the
+	// move must neither carry a deleted item along nor run into one. This is
+	// also where deletes of what is merely being moved are forgotten.
+	if err := e.settleDeletes(ctx, from); err != nil {
+		return err
+	}
+	if err := e.settleDeletes(ctx, to); err != nil {
+		return err
+	}
 
 	if saving {
 		// The server keeps the original, and its record stays, so the new

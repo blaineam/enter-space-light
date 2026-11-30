@@ -36,8 +36,10 @@ const (
 	answerWithin = 50 * time.Second // Windows gives up after a minute
 	confirmAfter = 10 * time.Second // before believing the server lost something
 	deleteAfter  = 3 * time.Second  // for Windows to take a delete back
-	fetchChunk   = 1 << 20
-	fetchAlign   = 4096
+	// Small enough that a slow or limited connection still delivers each
+	// piece well inside Windows' time limit.
+	fetchChunk = 256 << 10
+	fetchAlign = 4096
 )
 
 var (
@@ -704,10 +706,6 @@ func (d *drive) rename(ev cfapi.Event, rel string, inside bool) {
 	isDir := ev.Flags&cfapi.RenameIsDirectory != 0
 	ctx, cancel := context.WithTimeout(d.ctx, answerWithin)
 	defer cancel()
-	if inside && !d.folder.isOurs(rel) {
-		// Moving it, not deleting it.
-		d.engine.Undelete(rel)
-	}
 	var err error
 	switch {
 	case !inside && ev.Flags&cfapi.RenameSourceInScope != 0, inside && !toInside && ev.Flags&cfapi.RenameTargetInScope != 0:
@@ -734,8 +732,12 @@ func (d *drive) rename(ev cfapi.Event, rel string, inside bool) {
 }
 
 // moveOut handles a move out of the drive (including to the Recycle Bin).
-// The server's copy may only go if what is being moved is really here.
+// The server's copy may only go if what is being moved is really here, and,
+// as with a delete, only once it has gone: the move can still fail.
 func (d *drive) moveOut(ctx context.Context, rel string, isDir bool) error {
+	if err := d.engine.SettleDeletes(ctx, rel); err != nil {
+		return err
+	}
 	var items []string
 	var dirs []bool
 	var walk func(rel string, isDir bool) error
@@ -769,8 +771,8 @@ func (d *drive) moveOut(ctx context.Context, rel string, isDir bool) error {
 		return err
 	}
 	for i, item := range items {
-		d.cfg.Logf("moved out: removing %q from the server", item)
-		if err := d.engine.Delete(ctx, item, dirs[i]); err != nil {
+		if err := d.engine.Deleting(ctx, item, dirs[i]); err != nil {
+			d.engine.Undelete(rel)
 			return err
 		}
 	}

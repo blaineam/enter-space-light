@@ -222,6 +222,15 @@ func (f *folder) Stat(rel string) (engine.Entry, bool, error) {
 	full := f.abs(rel)
 	h, d, err := f.find(full)
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+		// Only meaningful if the drive's own folder is there: a delete is
+		// sent to the server because of this answer.
+		root, perr := longPtr(f.root)
+		if perr == nil {
+			_, perr = windows.GetFileAttributes(root)
+		}
+		if perr != nil {
+			return engine.Entry{}, false, fmt.Errorf("the drive's folder can't be read: %w", perr)
+		}
 		return engine.Entry{}, false, nil
 	}
 	if err != nil {

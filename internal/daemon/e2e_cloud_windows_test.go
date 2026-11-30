@@ -222,6 +222,32 @@ func cloudDrive(t *testing.T, c *client.Client, home string, get func() status, 
 	run(t, "Remove-Item -LiteralPath "+q(at("moved"))+" -Recurse -Force")
 	serverLacks("moved")
 
+	// Delete, then at once move a never-downloaded file into the same name:
+	// the delete, sent a moment later, must not take the moved file.
+	write(t, srv("replaced.txt"), "to be deleted")
+	write(t, srv("mover.txt"), "never downloaded, must survive")
+	eventually(t, 3*time.Minute, "both to appear", func() bool {
+		_, a := os.Lstat(at("replaced.txt"))
+		_, b := os.Lstat(at("mover.txt"))
+		return a == nil && b == nil
+	})
+	run(t, "Remove-Item -LiteralPath "+q(at("replaced.txt"))+"; Rename-Item -LiteralPath "+q(at("mover.txt"))+" -NewName 'replaced.txt'")
+	serverHas("replaced.txt", "never downloaded, must survive")
+	serverLacks("mover.txt")
+	time.Sleep(10 * time.Second)
+	serverHas("replaced.txt", "never downloaded, must survive")
+	// Delete inside a folder, then rename the folder straight away.
+	run(t, "New-Item -ItemType Directory -Path "+q(at("quick"))+" | Out-Null; [IO.File]::WriteAllText("+q(at("quick/secret.txt"))+", 's'); [IO.File]::WriteAllText("+q(at("quick/stays.txt"))+", 'k')")
+	serverHas("quick/secret.txt", "s")
+	serverHas("quick/stays.txt", "k")
+	run(t, "Remove-Item -LiteralPath "+q(at("quick/secret.txt"))+"; Rename-Item -LiteralPath "+q(at("quick"))+" -NewName 'quicker'")
+	serverHas("quicker/stays.txt", "k")
+	serverLacks("quicker/secret.txt")
+	serverLacks("quick")
+	run(t, "Remove-Item -LiteralPath "+q(at("quicker"))+" -Recurse -Force; Remove-Item -LiteralPath "+q(at("replaced.txt")))
+	serverLacks("quicker")
+	serverLacks("replaced.txt")
+
 	// "Free up space" and "Always keep on this device".
 	run(t, "attrib.exe +U -P "+q(at("big.bin")))
 	eventually(t, 60*time.Second, "the local copy to be released", func() bool { return onlineOnly(t, at("big.bin")) })
@@ -311,6 +337,10 @@ func cloudDrive(t *testing.T, c *client.Client, home string, get func() status, 
 			t.Fatalf("%s was lost by moving it out: at the destination %q (%v), on the server %q (%v)", file, moved, movedErr, onServer, serverErr)
 		}
 		t.Logf("  arrived outside: %v, still on the server: %v", arrived, kept)
+		if arrived {
+			// It left the drive, so it leaves the server too.
+			serverLacks(file)
+		}
 		if downloadFirst && !arrived {
 			t.Errorf("a downloaded file couldn't be moved out")
 		}

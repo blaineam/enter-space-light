@@ -69,6 +69,14 @@ func (c *claims) acquire(ctx context.Context, rels ...string) (release func(), e
 	}
 }
 
+// try claims rel only if it is free now.
+func (c *claims) try(rel string) (release func(), ok bool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	release, err := c.acquire(ctx, rel)
+	return release, err == nil
+}
+
 // claimed reports whether someone else is changing rel or something in or
 // around it.
 func (c *claims) claimed(rel string) bool {
