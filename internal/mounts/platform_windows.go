@@ -113,7 +113,7 @@ func (OSPlatform) Prepare(m settings.Mount, _ settings.Prefs) (string, error) {
 	}
 	done := func(mp string, err error) (string, error) {
 		if err == nil && builtIn {
-			cloudfiles.Assign(mp, m.ID)
+			cloudfiles.Assign(mp, m.ID, m.Name)
 		}
 		return mp, err
 	}

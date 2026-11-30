@@ -30,6 +30,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
 	"github.com/blaineam/enter-space-light/internal/client"
 	"github.com/blaineam/enter-space-light/internal/paths"
@@ -563,7 +564,47 @@ func streamingReads(t *testing.T, c *client.Client, home string, get func() stat
 	t.Logf("STREAMING at 2 MB/s, 120 MB file: first bytes after %ss, jump to 110 MB took %ss (a full download takes ~60s); %d MB on disk after 20s more; still partly online: %v", fields[0], fields[2], allocated(t, d.at("movie.bin"))>>20, attrs&0x00400000 != 0)
 }
 
+// Explorer only offers cloud status, "Free up space" and "Always keep on this
+// device" for folders it has its own record of. Missing it breaks no file
+// operation, so only a check like this notices.
+func shownInExplorer(t *testing.T, c *client.Client, home string, get func() status) {
+	records := func() []string {
+		k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager`, registry.ENUMERATE_SUB_KEYS)
+		must(t, err)
+		defer func() { _ = k.Close() }()
+		all, err := k.ReadSubKeyNames(-1)
+		must(t, err)
+		var ours []string
+		for _, n := range all {
+			if sk, err := registry.OpenKey(k, n, registry.QUERY_VALUE); err == nil {
+				if v, _, err := sk.GetStringValue("DisplayNameResource"); err == nil && v == "explorer" {
+					ours = append(ours, n)
+				}
+				_ = sk.Close()
+			}
+		}
+		return ours
+	}
+	d := newAppDrive(t, c, home, get, "explorer", "", map[string]string{"a.txt": "one"})
+	if got := records(); len(got) != 1 {
+		t.Fatalf("Explorer's records of the drive: %q", got)
+	}
+	letter := strings.TrimSuffix(d.root, `\`)
+	label := run(t, "(New-Object -ComObject Shell.Application).NameSpace(17).ParseName("+q(letter+`\`)+").Name")
+	if !strings.HasPrefix(label, "explorer (") {
+		t.Errorf("the drive letter is shown as %q", label)
+	}
+	must(t, c.Do(http.MethodDelete, "/api/mounts/"+d.id, nil, nil))
+	eventually(t, 60*time.Second, "Explorer to forget the removed drive", func() bool { return len(records()) == 0 })
+}
+
 func cloudApps(t *testing.T, c *client.Client, home string, get func() status) {
+	t.Run("shown in Explorer", func(t *testing.T) {
+		if os.Getenv("ESL_E2E_SHELL") != "1" {
+			t.Skip("set ESL_E2E_SHELL=1: it registers the test's drives with Explorer")
+		}
+		shownInExplorer(t, c, home, get)
+	})
 	t.Run("LibreOffice saves", func(t *testing.T) { libreOfficeSaves(t, c, home, get) })
 	t.Run("Vim saves", func(t *testing.T) { vimSaves(t, c, home, get) })
 	t.Run("Recycle Bin on a folder drive", func(t *testing.T) {

@@ -10,6 +10,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/blaineam/enter-space-light/internal/cloudfiles/cfapi"
 )
 
 var (
@@ -17,14 +19,11 @@ var (
 	procSHChangeNotify = shell32.NewProc("SHChangeNotify")
 )
 
-// The registry layout for a cloud provider's entry in File Explorer's
-// sidebar, as Microsoft documents it ("Integrate a Cloud Storage Provider").
-// It is all per user: no administrator rights.
 const (
 	clsidKeys     = `Software\Classes\CLSID\`
 	namespaceKeys = `Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\`
 	hideIcons     = `Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel`
-	folderCLSID   = `{0E5AAE11-A475-4c5b-AB00-C66DE400274E}`
+	mountPoints   = `Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\`
 )
 
 func guidFor(s string) windows.GUID {
@@ -44,70 +43,88 @@ func guidString(g windows.GUID) string {
 		g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7])
 }
 
-type regValue struct {
-	key, name string
-	str       string
-	num       uint32
-	isNum     bool
-	expand    bool
+// shellID names a sync root to Explorer, in the form Windows requires:
+// provider!user's SID!something unique to this folder.
+func shellID(root string) (string, error) {
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return "", err
+	}
+	g := guidFor(strings.ToLower(root))
+	return "EnterSpaceLight!" + u.User.Sid.String() + "!" + strings.Trim(guidString(g), "{}"), nil
 }
 
-func addToExplorer(root, name string) error {
-	id := guidString(guidFor(root))
-	base := clsidKeys + id
+// registerShell tells Explorer about a drive's folder. It adds the sidebar
+// entry, the status column and the cloud commands.
+func registerShell(cfg Config, root, name string) error {
+	id, err := shellID(root)
+	if err != nil {
+		return err
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	values := []regValue{
-		{key: base, str: name},
-		{key: base, name: "SortOrderIndex", num: 0x42, isNum: true},
-		{key: base, name: "System.IsPinnedToNameSpaceTree", num: 1, isNum: true},
-		{key: base + `\DefaultIcon`, str: exe + ",0"},
-		{key: base + `\InProcServer32`, str: `%systemroot%\system32\shell32.dll`, expand: true},
-		{key: base + `\Instance`, name: "CLSID", str: folderCLSID},
-		{key: base + `\Instance\InitPropertyBag`, name: "Attributes", num: 0x11, isNum: true},
-		{key: base + `\Instance\InitPropertyBag`, name: "TargetFolderPath", str: root},
-		{key: base + `\ShellFolder`, name: "FolderValueFlags", num: 0x28, isNum: true},
-		{key: base + `\ShellFolder`, name: "Attributes", num: 0xF080004D, isNum: true},
-		{key: namespaceKeys + id, str: name},
-		{key: hideIcons, name: id, num: 1, isNum: true},
-	}
-	for _, v := range values {
-		k, _, err := registry.CreateKey(registry.CURRENT_USER, v.key, registry.SET_VALUE)
-		if err != nil {
-			return err
-		}
-		switch {
-		case v.isNum:
-			err = k.SetDWordValue(v.name, v.num)
-		case v.expand:
-			err = k.SetExpandStringValue(v.name, v.str)
-		default:
-			err = k.SetStringValue(v.name, v.str)
-		}
-		_ = k.Close()
-		if err != nil {
-			return err
-		}
-	}
-	shellChanged()
-	return nil
+	return cfapi.RegisterShell(cfapi.ShellRoot{ID: id, Path: root, Name: name, Icon: exe + ",0", Version: cfg.Version})
 }
 
-func removeFromExplorer(root string) {
+func unregisterShell(cfg Config, root string) {
+	id, err := shellID(root)
+	if err == nil {
+		err = cfapi.UnregisterShell(id)
+	}
+	if err != nil {
+		cfg.Logf("removing %s from Explorer: %v", root, err)
+	}
+}
+
+// removeLegacySidebarEntry takes away the hand-made sidebar entry that test
+// builds of 0.3.0 wrote.
+func removeLegacySidebarEntry(root string) {
 	id := guidString(guidFor(root))
 	base := clsidKeys + id
+	found := false
 	for _, k := range []string{
 		namespaceKeys + id,
 		base + `\DefaultIcon`, base + `\InProcServer32`, base + `\Instance\InitPropertyBag`, base + `\Instance`, base + `\ShellFolder`, base,
 	} {
-		_ = registry.DeleteKey(registry.CURRENT_USER, k)
+		found = registry.DeleteKey(registry.CURRENT_USER, k) == nil || found
 	}
 	if k, err := registry.OpenKey(registry.CURRENT_USER, hideIcons, registry.SET_VALUE); err == nil {
 		_ = k.DeleteValue(id)
 		_ = k.Close()
 	}
+	if found {
+		shellChanged()
+	}
+}
+
+// A letter made with DefineDosDevice shows the name of the disk the folder is
+// on ("Windows (Y:)"). This per-user value replaces it; on Windows 11 the
+// DriveIcons\…\DefaultLabel keys are ignored for such a letter.
+const labelValue = "_LabelFromReg"
+
+func setLetterLabel(letter, name string) {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, mountPoints+letter[:1], registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	_ = k.SetStringValue(labelValue, name)
+	_ = k.Close()
+	shellChanged()
+}
+
+// clearLetterLabel removes the label only if it is still the one we set.
+func clearLetterLabel(letter, name string) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, mountPoints+letter[:1], registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer func() { _ = k.Close() }()
+	if v, _, err := k.GetStringValue(labelValue); err != nil || v != name {
+		return
+	}
+	_ = k.DeleteValue(labelValue)
 	shellChanged()
 }
 

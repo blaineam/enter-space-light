@@ -36,6 +36,7 @@ A drive has one of two types, chosen when you add or edit it:
 
 With the built-in type:
 
+- Each drive also has its own entry in File Explorer’s sidebar. **Cloud status icons, “Free up space” and “Always keep on this device” appear there** (the drive’s real folder), not when browsing by its drive letter.
 - **Large files may not start until fully downloaded.** Windows can pass the first bytes to a program while the rest arrives, but Microsoft Defender’s real-time protection, which is on by default, may scan the file first and so wait for all of it. In our Windows 11 test, the first bytes of a 120 MB file limited to 2 MB/s arrived after 59 seconds; with that protection off (GitHub’s test machines, which turn it off), under a second. We haven’t measured the WinFsp type with Defender on.
 - A file changed on both sides is **kept twice**: the server's version keeps the name, and this PC's is saved beside it as `name (conflict, PC date).ext`.
 - Deleting or renaming needs the server. If it can't be reached, Windows reports an error and nothing changes.

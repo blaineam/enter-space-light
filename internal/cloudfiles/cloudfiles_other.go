@@ -8,7 +8,7 @@ import "errors"
 func Register(Config) {}
 
 // Assign does nothing off Windows.
-func Assign(mountPoint, driveID string) {}
+func Assign(mountPoint, driveID, name string) {}
 
 // Remove does nothing off Windows.
 func Remove(driveID string) (kept []string, err error) { return nil, nil }

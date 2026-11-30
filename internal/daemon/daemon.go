@@ -117,7 +117,8 @@ func cloudConfig(logf func(string, ...any), changed func()) cloudfiles.Config {
 		StateDir: filepath.Join(paths.StateDir(), "drives"),
 		RootDir:  filepath.Join(paths.StateDir(), "drive-files"),
 		Version:  version.Version,
-		Explorer: !paths.Sandboxed(),
+		// A sandbox leaves Explorer alone unless a test asks for it.
+		Explorer: !paths.Sandboxed() || os.Getenv("ESL_E2E_SHELL") == "1",
 		Logf:     logf,
 		Notify:   desktop.Notify,
 		Changed:  changed,

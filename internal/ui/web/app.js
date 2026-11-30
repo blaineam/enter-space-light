@@ -391,7 +391,7 @@ function driveDialog(m, presetRemote) {
   driver.value = m.driver || '';
   const driverHelp = () => (driver.value === 'winfsp'
     ? 'Needs the separate WinFsp driver. Files are read from the server as programs ask for them.'
-    : 'Nothing to install. Files download when first opened and stay on this PC until you choose “Free up space”. Changes upload automatically.');
+    : 'Nothing to install. Files download when first opened and stay on this PC until you choose “Free up space” from the drive’s entry in File Explorer’s sidebar. Changes upload automatically.');
   const driverNote = h('p', { class: 'help' }, driverHelp());
   driver.addEventListener('change', () => { driverNote.textContent = driverHelp(); });
   const auto = h('input', { type: 'checkbox', checked: m.autoMount });

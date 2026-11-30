@@ -81,6 +81,8 @@ the most serious kind of failure.
    folder drive, check it appears in Explorer's sidebar.
 2. Opening a folder downloads nothing. Opening a file downloads it. Right-click
    offers **Free up space** and **Always keep on this device**; both work.
+   For a drive with a letter, use its sidebar entry (the letter view has no
+   cloud status), and check the letter shows the drive’s name.
 3. Save over a file from **Word** (or LibreOffice), Notepad, VS Code and an
    image editor. The server must end with exactly the new version, with no
    `conflict` copies and no leftover temporary files.
