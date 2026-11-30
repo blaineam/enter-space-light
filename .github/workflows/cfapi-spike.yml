@@ -2,25 +2,17 @@ name: cfapi spike
 on:
   push:
     branches: [windows-cloudfiles]
-    paths: [.github/workflows/cfapi-spike.yml]
+    paths: [.github/workflows/cfapi-spike.yml, internal/cloudfiles/cfapi/layout.c]
 permissions:
   contents: read
 jobs:
-  probe:
+  layout:
     runs-on: windows-latest
     steps:
-      - name: OS and Cloud Files driver
-        shell: pwsh
+      - uses: actions/checkout@v7.0.1
+      - name: Compile against the SDK header and print
+        shell: cmd
         run: |
-          [System.Environment]::OSVersion.VersionString
-          Get-Item C:\Windows\System32\cldapi.dll, C:\Windows\System32\drivers\cldflt.sys | Select-Object Name, Length
-          sc.exe query cldflt
-          fltmc filters
-          Get-Volume | Format-Table DriveLetter, FileSystem
-          "TEMP=$env:TEMP"
-      - name: SDK header
-        shell: pwsh
-        run: |
-          $h = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include\*\um\cfapi.h" | Sort-Object FullName | Select-Object -Last 1
-          $h.FullName
-          Get-Content $h.FullName | Where-Object { $_ -notmatch '^\s*(//.*)?$' }
+          for /f "usebackq delims=" %%i in (`"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo internal\cloudfiles\cfapi\layout.c /Fe:layout.exe || exit /b 1
+          layout.exe
