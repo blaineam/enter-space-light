@@ -446,6 +446,38 @@ func defenderScan(t *testing.T, c *client.Client, home string, get func() status
 	d.onServer("one.txt", "sub/three.txt", "two.txt")
 }
 
+// How a large file streams: with the connection slowed to 2 MB/s, how long
+// until the first bytes, how long to jump near the end, and whether the rest
+// is downloaded anyway. The numbers are logged; only wrong data fails.
+func streamingReads(t *testing.T, c *client.Client, home string, get func() status) {
+	const size = 120 << 20
+	block := make([]byte, 1<<20)
+	data := make([]byte, 0, size)
+	for i := range size >> 20 {
+		for j := range block {
+			block[j] = byte(i)
+		}
+		data = append(data, block...)
+	}
+	d := newAppDrive(t, c, home, get, "stream", filepath.Join(home, "mnt", "Stream"), map[string]string{"movie.bin": string(data)})
+	run(t, "Get-ChildItem -LiteralPath "+q(d.root)+" | Out-Null")
+	must(t, c.Do(http.MethodPut, "/api/prefs", map[string]any{"bwLimit": "2M"}, nil))
+	defer func() { must(t, c.Do(http.MethodPut, "/api/prefs", map[string]any{}, nil)) }()
+	// One program holds the file open, as a player does.
+	out := run(t, "$sw=[Diagnostics.Stopwatch]::StartNew(); $f=[IO.File]::Open("+q(d.at("movie.bin"))+", 'Open', 'Read', 'ReadWrite'); $b=New-Object byte[] 4096; "+
+		"[void]$f.Read($b,0,4096); $first=$sw.Elapsed.TotalSeconds; $a=$b[0]; "+
+		"$sw.Restart(); [void]$f.Seek(110MB,'Begin'); [void]$f.Read($b,0,4096); $seek=$sw.Elapsed.TotalSeconds; $z=$b[0]; "+
+		"Start-Sleep 20; $f.Close(); '{0:N1} {1} {2:N1} {3}' -f $first,$a,$seek,$z")
+	fields := strings.Fields(out)
+	if len(fields) != 4 || fields[1] != "0" || fields[3] != "110" {
+		t.Fatalf("wrong data from a streamed read: %q", out)
+	}
+	attrs := attributes(t, d.at("movie.bin"))
+	onDisk, _ := ps(t, "fsutil file queryAllocRanges offset=0 length="+itoa(size)+" "+"file="+q(d.at("movie.bin"))+" | Out-String")
+	t.Logf("STREAMING at 2 MB/s, 120 MB file: first bytes after %ss, jump to 110 MB took %ss (a full download takes ~60s); still partly online after 20s: %v", fields[0], fields[2], attrs&0x00400000 != 0)
+	t.Logf("STREAMING ranges on disk: %s", onDisk)
+}
+
 func cloudApps(t *testing.T, c *client.Client, home string, get func() status) {
 	t.Run("LibreOffice saves", func(t *testing.T) { libreOfficeSaves(t, c, home, get) })
 	t.Run("Vim saves", func(t *testing.T) { vimSaves(t, c, home, get) })
@@ -455,6 +487,7 @@ func cloudApps(t *testing.T, c *client.Client, home string, get func() status) {
 	t.Run("Recycle Bin on a drive letter", func(t *testing.T) { recycleBinDeletes(t, c, home, get, "", "binletter") })
 	t.Run("changes while disconnected", func(t *testing.T) { changesWhileDisconnected(t, c, home, get) })
 	t.Run("browsing during a slow upload", func(t *testing.T) { browsingDuringASlowUpload(t, c, home, get) })
+	t.Run("streaming reads", func(t *testing.T) { streamingReads(t, c, home, get) })
 	t.Run("Defender scan", func(t *testing.T) { defenderScan(t, c, home, get) })
 }
 
