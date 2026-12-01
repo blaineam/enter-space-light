@@ -5,9 +5,11 @@ All notable changes to Enter Space Light. Versions follow [Semantic Versioning](
 ## [Unreleased]
 
 - New (Windows): drives now use the **cloud files support built into Windows** by default, the same feature OneDrive uses. There is no driver to install, no permission prompt during setup, and no third-party licence involved. A drive is still a drive letter, or a folder if you prefer.
-  - Files download when first opened and stay on the PC. File Explorer’s “Free up space” and “Always keep on this device” aren’t offered yet; `attrib +U -P` and `attrib +P -U` do the same. Changes upload on their own.
+  - Files download when first opened and stay on the PC until you use **Free up space** in the drive’s File Explorer sidebar entry. Changes upload on their own.
+  - **Deleted files are kept on the server** for 30 days by default, with a **Deleted files** window to restore or permanently remove them. You can change the time or turn this off; with it off, deleting is permanent and Explorer offers no cloud commands.
   - A file changed both here and on the server is kept twice. Deleting is refused if the file changed on the server since you saw it. Removing a drive or uninstalling keeps files that were never uploaded.
   - Needs Windows 10 version 1709 or later, on an NTFS disk.
+- Changed: a sync with the `delete_excluded` option now stops if its destination holds deleted files. The sync options `include`, `include_from`, `_config` and `_filter` are now refused, because they could let a sync delete backup records and deleted files. Use filter rules instead.
 - Changed (Windows): **WinFsp is optional and no longer included in the installer.** The streaming drive it powers is still there: edit a drive and choose **Streaming, with WinFsp**. **Existing drives switch to the built-in type when you update**; choose the streaming type if you want the old behaviour.
 
 ## [0.2.1] - 2026-11-27

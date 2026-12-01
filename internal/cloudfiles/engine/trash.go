@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"path"
 	"regexp"
 	"sort"
@@ -81,7 +82,11 @@ func (e *Engine) keep(ctx context.Context, o fs.Object, remote string) error {
 				return fmt.Errorf("couldn't find a free name in Deleted files for %q", remote)
 			}
 			batch := day + "_" + e.trashID
-			if n > 1 {
+			switch {
+			case n > 10:
+				// Many of one name today: stop counting up.
+				batch += "~" + strconv.Itoa(1000+rand.IntN(1_000_000_000))
+			case n > 1:
 				batch += "~" + strconv.Itoa(n)
 			}
 			name := top + trashRoot + "/" + batch + "/" + rest

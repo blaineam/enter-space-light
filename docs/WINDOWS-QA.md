@@ -79,10 +79,10 @@ the most serious kind of failure.
 
 1. Do this with a drive-letter drive and again with a folder drive. For the
    folder drive, check it appears in Explorer's sidebar.
-2. Opening a folder downloads nothing. Opening a file downloads it. Right-click
-   offers no cloud commands (expected, see ARCHITECTURE). `attrib +U -P`
-   releases a downloaded file and `attrib +P -U` brings it back. A drive
-   letter shows the drive’s name.
+2. Opening a folder downloads nothing. Opening a file downloads it. In the
+   drive’s **sidebar entry** (not the letter), files show cloud status and
+   right-click offers **Free up space** and **Always keep on this device**;
+   both work. A drive letter shows the drive’s name.
 3. Save over a file from **Word** (or LibreOffice), Notepad, VS Code and an
    image editor. The server must end with exactly the new version, with no
    `conflict` copies and no leftover temporary files.
@@ -90,6 +90,10 @@ the most serious kind of failure.
    was never downloaded. Record whether each goes to the Recycle Bin, is
    deleted, or is refused, and what the server has afterwards. Then
    **Shift+Delete** a never-downloaded file and a folder with subfolders.
+   Every one of these must be listed in the app’s **Deleted files** and come
+   back with **Restore**. Do it under the letter and in the sidebar entry.
+   Then set **Keep deleted files** to **Don’t keep them**: the cloud commands
+   must disappear and no file may be lost.
 5. Cut and paste (move) a file, and a folder, out of the drive to `C:\esl-test`,
    once with content downloaded and once not. Nothing may be lost on either
    side.

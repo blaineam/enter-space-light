@@ -73,14 +73,14 @@ func TestOneDrivePerFolder(t *testing.T) {
 
 func TestADriveKeepsItsTrashMark(t *testing.T) {
 	dir := t.TempDir()
-	first, err := trashIDFor(dir)
+	first, err := trashIDFor(dir, "drive-1", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again, err := trashIDFor(dir); err != nil || again != first {
+	if again, err := trashIDFor(dir, "drive-1", t.TempDir()); err != nil || again != first {
 		t.Fatalf("%q then %q (%v)", first, again, err)
 	}
-	if other, err := trashIDFor(t.TempDir()); err != nil || other == first {
+	if other, err := trashIDFor(dir, "drive-2", t.TempDir()); err != nil || other == first {
 		t.Fatalf("two drives share %q (%v)", other, err)
 	}
 }

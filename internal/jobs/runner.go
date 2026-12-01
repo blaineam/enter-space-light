@@ -194,14 +194,8 @@ func (r *Runner) execute(ctx context.Context, j settings.Job, run *running, volu
 	if j.Kind == settings.KindBisync || j.Kind == settings.KindMove {
 		places = append(places, tune.Expand(j.Source, volumeRoot))
 	}
-	var drives []string
-	if r.c.Store != nil {
-		for _, m := range r.c.Store.Get().Mounts {
-			drives = append(drives, m.Remote)
-		}
-	}
 	for _, p := range places {
-		if err := guardTrash(ctx, j, p, drives); err != nil {
+		if err := guardTrash(ctx, j, p); err != nil {
 			res.Error = err.Error()
 			res.Finished = r.c.Now()
 			return res

@@ -128,9 +128,13 @@ func reserve(root string) (free func(), err error) {
 }
 
 // trashIDFor is the drive's own mark on the deleted files it keeps, made once
-// and remembered with its records.
-func trashIDFor(stateDir string) (string, error) {
-	p := filepath.Join(stateDir, "trash-id")
+// and remembered. It follows the drive when its folder changes. A drive with
+// no ID keeps it with the folder's records.
+func trashIDFor(stateDir, driveID, records string) (string, error) {
+	p := filepath.Join(records, "trash-id")
+	if driveID != "" {
+		p = filepath.Join(stateDir, "trash-id-"+stateKey(driveID))
+	}
 	b, err := os.ReadFile(p)
 	if err == nil && engine.ValidTrashID(strings.TrimSpace(string(b))) {
 		return strings.TrimSpace(string(b)), nil

@@ -69,14 +69,14 @@ A drive is a **sync root**: an ordinary NTFS folder of placeholder files. A driv
 
 The rules, each with a test in `engine_test.go`:
 
-1. The server is deleted from only after Windows has asked to delete an item **and** the item has gone from the folder (or in a move out of the drive). An item merely missing from the folder is put back.
+1. The server is deleted from only after Windows has asked to delete an item **and** the item has gone from the folder (or in a move out of the drive). An item merely missing from the folder is put back. With `KeepDeleted`, rule 18 applies to that delete.
 2. A folder is never deleted recursively on the server: Explorer deletes the contents one by one, and anything it didn't see stops the folder's delete.
 3. A local item with unsent changes is never overwritten or removed. The check and the change happen under one exclusive handle.
 4. Changed on both sides → both kept.
 5. A failed listing changes nothing; an item must be absent from two good listings before the local copy goes.
 6. Without a record nothing is deleted. A damaged records file is set aside.
 7. A drive refuses a folder that already has files in it unless it made that folder for the same remote.
-8. Uploads never hold a global lock: Windows gives a delete or a folder listing about a minute.
+8. Uploads never hold a global lock: Windows gives a delete or a folder listing about a minute. Server-side moves **do** hold it (renames, and moving a file to or from the trash). On a server that moves by copying, a very large file can hold up other renames and deletes, which are then refused or retried; replacing a file by rename takes two such moves.
 9. Between approving a delete or rename and Windows finishing it, the paths are held, so a sync pass can't send the old name back.
 10. A rename or download only applies to the server version this computer has seen.
 11. Uploads never delete their destination, even when the server's result differs from what was sent. Replacing or case-renaming sets the old file aside under a visible name, and only puts it back onto a name confirmed free: a failed reply doesn't mean nothing happened.
@@ -87,7 +87,18 @@ The rules, each with a test in `engine_test.go`:
 16. **A delete request isn't a delete.** To recycle, the shell asks to delete, sends the same callback with `IS_UNDELETE`, then renames into `$Recycle.Bin` (for a folder: files are asked and taken back, folders only asked). Acting on the first request lost never-downloaded files, and whole folders, when the move was then refused. `deletes.go` only approves; it commits after 3 s if the item is really gone, and an undelete or a new item of the same kind under the name cancels. Even `DELETE_COMPLETION` proves nothing.
 17. A queued delete names one version, and the folder and server are checked again while the path is claimed and the lock held. A rename first sends the deletes that have happened under its source and destination, and forgets the rest. Committing never waits for a transfer; temporary failures are retried for 10 minutes. Moving out of the drive queues its deletes the same way. The queue is in memory: if the app stops first, the item reappears.
 
-**No Explorer registration, on purpose.** `CfRegisterSyncRoot` gives working files but no status column, “Free up space” or “Always keep on this device”. Those need the Windows Runtime’s `StorageProviderSyncRootManager.Register`; a working Go implementation is in commit `717d113`, since reverted. It must not ship as it is. Measured on Windows 11 26H2 with it registered, on a folder drive: recycling a never-downloaded file, or a folder holding two, reported success, put nothing in the Recycle Bin and deleted the files from the server. For the single file the app saw only delete requests and no move; for the folder it also saw a move whose target was outside the drive, without a path. Shipping it needs a server-side answer first, such as moving such deletes to a trash folder on the remote. Without it, on a folder drive Windows refuses to recycle those items and they stay. A drive letter has no Recycle Bin, so deleting there is permanent.
+18. **With `KeepDeleted`, a user's file is moved, never destroyed** (`trash.go`): to `.enterspace/trash/<day>_<drive mark>[~n]/<path>`, per bucket where the drive is a whole account. A move that fails leaves the file where it was; there is no fallback to deleting. The same applies to a file replaced by a rename. Only emptying and expiry destroy, one listed file at a time, and never recursively. Expiry takes only this drive's mark, because other computers share the folder. Restoring claims the name first (an upload to it may be in flight) and never replaces anything. Clutter (`desktop.ini`, `Thumbs.db`, `.DS_Store`) is still deleted outright when its folder goes.
+
+**Explorer registration** (`cfapi/shell_windows.go`, the Windows Runtime's `StorageProviderSyncRootManager`) gives the status column, “Free up space”, “Always keep on this device” and a sidebar entry. It changes how deletes arrive. Measured on Windows 11 26H2: recycling a never-downloaded file reports success, nothing reaches the Recycle Bin, and the app sees ordinary delete requests, which it can't tell from a permanent delete. So **a folder is only registered while a delete can't destroy anything** (keeping, or read-only):
+
+- Whether it is registered is read from Windows' own record (`HKLM\…\SyncRootManager`); anything but a clear “no” counts as yes.
+- If it should no longer be and can't be unregistered, keeping stays on (without expiry); if the server can't keep, the drive doesn't connect.
+- One drive per folder, reserved before Explorer is told anything.
+- Registration must come before `CfRegisterSyncRoot`.
+
+Measured with it registered: recycling an edited or brand-new file that hadn't uploaded left it in the Recycle Bin, and unsent changes made while disconnected survived unregistering and registering again.
+
+Known limits of the trash: expiry trusts this computer's clock, so a clock set far ahead removes this drive's deleted files early; after a reinstall its older ones never expire; a junction can still give two drives one folder.
 
 A drive letter is named through `MountPoints2\\<letter>\\_LabelFromReg`; the `DriveIcons` keys are ignored for a `subst`.
 

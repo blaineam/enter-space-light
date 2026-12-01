@@ -15,6 +15,8 @@ out=dist/windows-vm
 mkdir -p "$out"
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c -tags e2e,cmount -ldflags='-s -w' -o "$out/esl-e2e.exe" ./internal/daemon
 
+# Marks the VM as this run's, so that no command here touches anyone else's.
+export SOREN_VM_OWNER="${SOREN_VM_OWNER:-esl-$$-$(date +%s)}"
 "$NAS_VM" up windows11 </dev/null # exits 75 if a VM is already up
 trap '"$NAS_VM" down </dev/null' EXIT
 trap 'exit 130' INT TERM

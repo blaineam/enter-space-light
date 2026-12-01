@@ -277,6 +277,19 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 		cancel()
 		return nil, nil, "", fmt.Errorf("listing the remote: %w", err)
 	}
+	// Two drives on one folder could disagree about keeping deleted files,
+	// and the second would change what Explorer knows under the first.
+	free, err := reserve(longName(root))
+	if err != nil {
+		cancel()
+		return nil, nil, "", err
+	}
+	mounted := false
+	defer func() {
+		if !mounted {
+			free()
+		}
+	}()
 	// A drive whose folder or remote changed leaves its old folder behind.
 	for dir, o := range owned(cfg.StateDir, id) {
 		if !strings.EqualFold(o.Root, root) || o.Remote != remote {
@@ -295,19 +308,6 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 		return nil, nil, "", err
 	}
 	root = longName(root)
-	// Two drives on one folder could disagree about keeping deleted files,
-	// and the second would change what Explorer knows under the first.
-	free, err := reserve(root)
-	if err != nil {
-		cancel()
-		return nil, nil, "", err
-	}
-	mounted := false
-	defer func() {
-		if !mounted {
-			free()
-		}
-	}()
 	store, err := engine.OpenStore(filepath.Join(state, itemsFile))
 	if err != nil {
 		cancel()
@@ -360,7 +360,7 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 		dirty: map[string]bool{}, pulls: map[string]bool{}, fetches: map[int64]map[int]fetching{},
 		kick: make(chan struct{}, 1), pullNow: make(chan struct{}, 1),
 	}
-	trashID, err := trashIDFor(state)
+	trashID, err := trashIDFor(cfg.StateDir, id, state)
 	if err != nil {
 		cancel()
 		return nil, nil, "", err

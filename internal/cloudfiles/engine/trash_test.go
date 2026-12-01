@@ -6,6 +6,7 @@ import (
 	"io"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -439,4 +440,17 @@ func TestRestoringWaitsForAnUploadToTheSameName(t *testing.T) {
 		t.Fatalf("restored as %q", to)
 	}
 	r.wantSplit(map[string]string{"A.txt": "new local file", to: "old"})
+}
+
+func TestOneNameCanBeDeletedManyTimesADay(t *testing.T) {
+	r := newRig(t, keeping)
+	r.open("")
+	for i := range 130 {
+		r.put("a.txt", strconv.Itoa(i))
+		r.pull()
+		r.remove("a.txt", false)
+	}
+	if got := r.deletedFiles(); len(got) != 130 {
+		t.Fatalf("kept %d", len(got))
+	}
 }

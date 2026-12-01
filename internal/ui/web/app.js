@@ -442,7 +442,7 @@ function driveDialog(m, presetRemote) {
   keep.value = m.permanentDelete ? 'off' : String(m.deletedDays || 0);
   const keepHelp = () => (keep.value === 'off'
     ? 'Deleting is permanent, on the server too. File Explorer shows no cloud status or “Free up space” for this drive.'
-    : 'Deleted files move to a hidden folder on the server and use space there. Restore or empty them from “Deleted files”. File Explorer shows cloud status and “Free up space”.');
+    : 'Deleted files move to a hidden folder on the server and use space there. Restore or empty them from “Deleted files”. The drive’s entry in File Explorer’s sidebar (not its drive letter) shows cloud status and “Free up space”.');
   const keepNote = h('p', { class: 'help' }, keepHelp());
   keep.addEventListener('change', () => { keepNote.textContent = keepHelp(); });
   const keepBox = h('div', {}, field('Keep deleted files', keep), keepNote);
