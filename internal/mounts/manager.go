@@ -284,9 +284,10 @@ func mountKey(m settings.Mount) string {
 	// Fields that need a remount when they change. Name/AutoMount don't.
 	b, _ := json.Marshal(struct {
 		R, P, D string
-		RO      bool
+		RO, PD  bool
+		DD      int
 		O       map[string]string
-	}{m.Remote, m.MountPoint, m.Driver, m.ReadOnly, m.Options})
+	}{m.Remote, m.MountPoint, m.Driver, m.ReadOnly, m.PermanentDelete, m.DeletedDays, m.Options})
 	return string(b)
 }
 

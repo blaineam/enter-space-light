@@ -159,6 +159,7 @@ function renderDrives() {
     const sy = m.sync;
     if (!line && sy && sy.failed) line = h('div', { class: 'warn' }, `${sy.failed} ${sy.failed === 1 ? 'item isn’t' : 'items aren’t'} synced yet — ${sy.error}`);
     else if (!line && sy && sy.pending) line = h('div', { class: 'sub' }, 'Uploading…');
+    if (!line && sy && !sy.canKeep && !m.readOnly) line = h('div', { class: 'warn' }, 'This server can’t keep deleted files: deleting here is permanent.');
     list.append(h('div', { class: 'item' },
       h('span', { class: 'dot ' + mountDot(st), title: st.status }),
       h('div', {},
@@ -170,6 +171,7 @@ function renderDrives() {
         connected || st.status === 'mounting' || st.want
           ? h('button', { onclick: () => act(() => api('POST', `/api/mounts/${m.id}/disconnect`), 'Disconnected') }, st.status === 'retrying' ? 'Stop trying' : 'Disconnect')
           : h('button', { class: 'primary', onclick: () => act(() => api('POST', `/api/mounts/${m.id}/connect`)) }, 'Connect'),
+        sy ? h('button', { class: 'link', onclick: () => deletedDialog(m) }, 'Deleted files') : null,
         h('button', { class: 'link', onclick: () => driveDialog(m) }, 'Edit'))));
   }
 }
@@ -359,6 +361,43 @@ function pathPicker(target, rootFn) {
   return { btn, box };
 }
 
+// ---------- deleted files ----------
+async function deletedDialog(m) {
+  const list = h('div', { class: 'deleted' }, h('p', { class: 'help' }, 'Looking…'));
+  const summary = h('p', { class: 'help' });
+  const empty = h('button', { type: 'button', class: 'danger', disabled: true }, 'Empty…');
+  const { err } = openDialog(`Deleted files — ${m.name}`, [summary, list], [empty,
+    h('button', { type: 'button', onclick: () => closeDialog() }, 'Done')]);
+  let total = 0;
+  async function load() {
+    try {
+      const r = await api('GET', `/api/mounts/${m.id}/deleted`);
+      total = r.total;
+      const kept = m.permanentDelete ? 'Keeping deleted files is off for this drive: new deletes are permanent.'
+        : m.deletedDays < 0 ? 'Kept until you empty them.' : `Removed for good after ${m.deletedDays || 30} days.`;
+      summary.textContent = (total ? `${total} ${total === 1 ? 'file' : 'files'}, ${bytes(r.bytes)} on the server. ` : '')
+        + kept + (total > (r.files || []).length ? ` Showing the latest ${r.files.length}.` : '');
+      fill(list, ...(r.files || []).map((f) => h('div', { class: 'delrow' },
+        h('div', {}, h('div', { class: 'delpath' }, f.path), h('div', { class: 'sub' }, `${f.day} · ${bytes(f.size)}`)),
+        m.readOnly ? null : h('button', { type: 'button', onclick: async (e) => {
+          e.target.disabled = true; err.textContent = '';
+          try { const done = await api('POST', `/api/mounts/${m.id}/deleted/restore`, { id: f.id }); toast('Restored to ' + done.path); await load(); }
+          catch (x) { err.textContent = x.message; e.target.disabled = false; }
+        } }, 'Restore'))));
+      if (!total) fill(list, h('p', { class: 'help' }, 'Nothing here.'));
+      empty.disabled = !total || m.readOnly;
+    } catch (x) { fill(list); err.textContent = x.message; }
+  }
+  empty.onclick = async () => {
+    if (!confirm(`Permanently delete all ${total} deleted ${total === 1 ? 'file' : 'files'} of “${m.name}” from the server? This can’t be undone.`)) return;
+    empty.disabled = true; err.textContent = '';
+    try { const r = await api('POST', `/api/mounts/${m.id}/deleted/empty`); toast(`${r.removed} removed for good`); }
+    catch (x) { err.textContent = x.message; }
+    await load();
+  };
+  await load();
+}
+
 // ---------- drive dialog ----------
 function driveDialog(m, presetRemote) {
   const isNew = !m;
@@ -394,6 +433,20 @@ function driveDialog(m, presetRemote) {
     : 'Nothing to install. Files download when first opened and stay on this PC. Changes upload automatically.');
   const driverNote = h('p', { class: 'help' }, driverHelp());
   driver.addEventListener('change', () => { driverNote.textContent = driverHelp(); });
+  const keep = h('select', {}, h('option', { value: '7' }, 'For 7 days'), h('option', { value: '0' }, 'For 30 days (recommended)'),
+    h('option', { value: '90' }, 'For 90 days'), h('option', { value: '-1' }, 'Until I empty them'), h('option', { value: 'off' }, 'Don’t keep them'));
+  // A value set by hand in settings.json stays selectable.
+  if (m.deletedDays && ![7, 90, -1].includes(m.deletedDays)) keep.append(h('option', { value: String(m.deletedDays) }, `For ${m.deletedDays} days`));
+  keep.value = m.permanentDelete ? 'off' : String(m.deletedDays || 0);
+  const keepHelp = () => (keep.value === 'off'
+    ? 'Deleting is permanent, on the server too. File Explorer shows no cloud status or “Free up space” for this drive.'
+    : 'Deleted files move to a hidden folder on the server and use space there. Restore or empty them from “Deleted files”. File Explorer shows cloud status and “Free up space”.');
+  const keepNote = h('p', { class: 'help' }, keepHelp());
+  keep.addEventListener('change', () => { keepNote.textContent = keepHelp(); });
+  const keepBox = h('div', {}, field('Keep deleted files', keep), keepNote);
+  const showKeep = () => keepBox.classList.toggle('hidden', !isWin() || driver.value !== '');
+  driver.addEventListener('change', showKeep);
+  showKeep();
   const auto = h('input', { type: 'checkbox', checked: m.autoMount });
   const ro = h('input', { type: 'checkbox', checked: m.readOnly });
   const opts = h('textarea', { placeholder: 'vfs_cache_mode = writes\ndir_cache_time = 10m', value: optionsText(m.options) });
@@ -405,7 +458,7 @@ function driveDialog(m, presetRemote) {
     h('label', {}, 'Folder on the remote', h('span', { class: 'hint' }, 'Optional: mount just one folder.'), h('div', { class: 'inline' }, sub, picker.btn)), picker.box,
     field('Name', name, isDroid() ? 'Shown in the Files app.' : isWin() ? 'Shown in File Explorer.' : 'Also the folder name.'),
     isDroid() ? null : field(isWin() ? 'Drive letter' : 'Mount folder', where, isWin() ? null : 'Leave empty for ' + S.mountRoot + '/<name>.'), where.extra || null,
-    isWin() ? field('Drive type', driver) : null, isWin() ? driverNote : null,
+    isWin() ? field('Drive type', driver) : null, isWin() ? driverNote : null, isWin() ? keepBox : null,
     check(isDroid() ? 'Connect automatically when the app starts' : 'Connect automatically when I sign in', auto),
     check('Read-only', ro),
     h('details', {}, h('summary', {}, 'Advanced rclone options'),
@@ -421,7 +474,7 @@ function driveDialog(m, presetRemote) {
     err.textContent = '';
     let options;
     try { options = parseOptions(opts.value); } catch (x) { err.textContent = x.message; return; }
-    const body = { name: name.value.trim(), remote: remoteSel.value + ':' + sub.value.trim().replace(/^\/+/, ''), mountPoint: isDroid() ? '' : where.read(), driver: isWin() ? driver.value : (m.driver || ''), autoMount: auto.checked, readOnly: ro.checked, options };
+    const body = { name: name.value.trim(), remote: remoteSel.value + ':' + sub.value.trim().replace(/^\/+/, ''), mountPoint: isDroid() ? '' : where.read(), driver: isWin() ? driver.value : (m.driver || ''), permanentDelete: isWin() ? keep.value === 'off' : !!m.permanentDelete, deletedDays: isWin() && keep.value !== 'off' ? Number(keep.value) : (m.deletedDays || 0), autoMount: auto.checked, readOnly: ro.checked, options };
     save.disabled = true;
     try {
       if (isNew) await api('POST', '/api/mounts', body); else await api('PUT', `/api/mounts/${m.id}`, body);

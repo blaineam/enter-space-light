@@ -45,9 +45,8 @@ const (
 var (
 	mu       sync.Mutex
 	config   Config
-	assigned = map[string]string{}
-	names    = map[string]string{} // mount point → drive ID
-	drives   = map[string]*drive{} // mount point → connected drive
+	assigned = map[string]Options{} // mount point → drive settings
+	drives   = map[string]*drive{}  // mount point → connected drive
 	once     sync.Once
 )
 
@@ -72,11 +71,83 @@ func Register(c Config) {
 }
 
 // Assign says which drive the next mount at mountPoint belongs to.
-func Assign(mountPoint, driveID, name string) {
+func Assign(mountPoint string, o Options) {
 	mu.Lock()
 	defer mu.Unlock()
-	assigned[strings.ToUpper(mountPoint)] = driveID
-	names[strings.ToUpper(mountPoint)] = name
+	assigned[strings.ToUpper(mountPoint)] = o
+}
+
+// driveAt is the drive connected at mountPoint.
+func driveAt(mountPoint string) (*drive, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if d := drives[strings.ToUpper(mountPoint)]; d != nil {
+		return d, nil
+	}
+	return nil, errors.New("connect the drive first")
+}
+
+// DeletedFiles lists what the drive at mountPoint has in its trash.
+func DeletedFiles(ctx context.Context, mountPoint string) (DeletedList, error) {
+	d, err := driveAt(mountPoint)
+	if err != nil {
+		return DeletedList{}, err
+	}
+	var l DeletedList
+	l.Files, l.Total, l.Bytes, err = d.engine.DeletedFiles(ctx)
+	return l, err
+}
+
+// RestoreDeleted puts a deleted file back and returns where.
+func RestoreDeleted(ctx context.Context, mountPoint, id string) (string, error) {
+	d, err := driveAt(mountPoint)
+	if err != nil {
+		return "", err
+	}
+	rel, err := d.engine.Restore(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	// Look again at it and every folder above it.
+	d.mu.Lock()
+	for dir := parentDir(rel); ; dir = parentDir(dir) {
+		d.pulls[dir] = true
+		if dir == "" {
+			break
+		}
+	}
+	d.mu.Unlock()
+	signal(d.pullNow)
+	return rel, nil
+}
+
+// EmptyDeleted destroys everything in the drive's trash.
+func EmptyDeleted(ctx context.Context, mountPoint string) (int, error) {
+	d, err := driveAt(mountPoint)
+	if err != nil {
+		return 0, err
+	}
+	return d.engine.EmptyTrash(ctx, 0)
+}
+
+// expireLoop empties out what has been in the trash long enough.
+func (d *drive) expireLoop(days int) {
+	defer d.wg.Done()
+	t := time.NewTimer(2 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-t.C:
+		}
+		if n, err := d.engine.EmptyTrash(d.ctx, days); err != nil && d.ctx.Err() == nil {
+			d.cfg.Logf("emptying old Deleted files: %v", err)
+		} else if n > 0 {
+			d.cfg.Logf("removed %d files deleted more than %d days ago", n, days)
+		}
+		t.Reset(12 * time.Hour)
+	}
 }
 
 // DriveStatus describes the drive connected at mountPoint.
@@ -88,7 +159,7 @@ func DriveStatus(mountPoint string) (Status, bool) {
 		return Status{}, false
 	}
 	s := d.engine.Status()
-	return Status{Folder: d.folder.root, Pending: s.Pending, Errors: s.Errors}, true
+	return Status{Folder: d.folder.root, Pending: s.Pending, Errors: s.Errors, KeepsDeleted: d.keeps, CanKeep: d.canKeep}, true
 }
 
 // Supported explains why dir can't hold a drive, or returns nil.
@@ -148,9 +219,11 @@ type drive struct {
 	engine *engine.Engine
 	conn   *cfapi.Connection
 	cfg    Config
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// keeps and canKeep describe the drive's trash.
+	keeps, canKeep bool
+	ctx            context.Context
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
 
 	mu      sync.Mutex
 	dirty   map[string]bool
@@ -165,8 +238,8 @@ type drive struct {
 func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, func() error, string, error) {
 	mu.Lock()
 	cfg := config
-	id := assigned[strings.ToUpper(mountPoint)]
-	driveName := names[strings.ToUpper(mountPoint)]
+	opts := assigned[strings.ToUpper(mountPoint)]
+	id, driveName := opts.ID, opts.Name
 	mu.Unlock()
 	if cfg.StateDir == "" {
 		return nil, nil, "", errors.New("cloud drives aren't set up")
@@ -228,6 +301,41 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 		return nil, nil, "", err
 	}
 	label := filepath.Base(root)
+	if driveName == "" {
+		driveName = label
+	}
+	canKeep := engine.CanKeepDeleted(remoteFs)
+	keeps := opts.KeepDeleted && canKeep && !v.Opt.ReadOnly
+	// Once File Explorer knows the folder, "send to Recycle Bin" can report
+	// success for a file that then isn't in it. So it is only told where a
+	// delete can't destroy anything.
+	inExplorer := cfg.Explorer && (keeps || v.Opt.ReadOnly)
+	if !inExplorer && shellRegistered(root) {
+		// It was told before and shouldn't be now.
+		unregisterShell(cfg, root)
+		if shellRegistered(root) {
+			// It still is, so deletes have to stay safe.
+			if !v.Opt.ReadOnly {
+				if !canKeep {
+					cancel()
+					return nil, nil, "", errors.New("File Explorer still lists this drive, and this server can't keep deleted files, so deleting wouldn't be safe. Remove the drive and add it again")
+				}
+				if !keeps {
+					cfg.Notify("Still keeping deleted files", driveName+": Windows wouldn't remove the drive from File Explorer, so deleted files are still kept.")
+				}
+				keeps = true
+			}
+			inExplorer = cfg.Explorer
+		}
+	}
+	// Before our own registration: Windows refuses Explorer's for a folder
+	// registered another way, and ours then sets the exact policies.
+	if inExplorer {
+		removeFromExplorer(root) // the hand-made sidebar entry
+		if err := registerShell(cfg, root, driveName); err != nil {
+			cfg.Logf("%s: File Explorer won't show cloud status or \"Free up space\" for this drive: %v", driveName, err)
+		}
+	}
 	if err := cfapi.Register(root, providerName, cfg.Version, []byte(remote), guidFor("provider")); err != nil {
 		cancel()
 		return nil, nil, "", fmt.Errorf("registering %s with Windows: %w", root, err)
@@ -235,12 +343,12 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 	host, _ := os.Hostname()
 	f := newFolder(root)
 	d := &drive{
-		folder: f, cfg: cfg, ctx: ctx, cancel: cancel,
+		folder: f, cfg: cfg, ctx: ctx, cancel: cancel, keeps: keeps, canKeep: canKeep,
 		dirty: map[string]bool{}, pulls: map[string]bool{}, fetches: map[int64]map[int]fetching{},
 		kick: make(chan struct{}, 1), pullNow: make(chan struct{}, 1),
 	}
 	d.engine = engine.New(engine.Config{
-		Fs: remoteFs, Local: f, Store: store, ReadOnly: v.Opt.ReadOnly,
+		Fs: remoteFs, Local: f, Store: store, ReadOnly: v.Opt.ReadOnly, KeepDeleted: keeps,
 		Encoding: encoder.OS, Settle: settle, ConfirmAfter: confirmAfter, Device: host, Notify: cfg.Notify, Logf: cfg.Logf,
 	})
 	if d.conn, err = cfapi.Connect(root, d.handle); err != nil {
@@ -266,8 +374,10 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 			setLetterLabel(letter, driveName)
 		}
 	}
-	if cfg.Explorer && letter == "" {
-		if err := addToExplorer(root, label); err != nil {
+	// A registered drive has its own sidebar entry.
+	byHand := cfg.Explorer && letter == "" && !shellRegistered(root)
+	if byHand {
+		if err := addToExplorer(root, driveName); err != nil {
 			cfg.Logf("adding %s to Explorer's sidebar: %v", label, err)
 		}
 	}
@@ -279,6 +389,10 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 	go d.deleteLoop()
 	go d.pushLoop()
 	go d.pullLoop(remoteFs, time.Duration(v.Opt.DirCacheTime))
+	if keeps && opts.ExpireDays > 0 {
+		d.wg.Add(1)
+		go d.expireLoop(opts.ExpireDays)
+	}
 
 	done := make(chan error, 1)
 	var stop sync.Once
@@ -309,7 +423,7 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 					clearLetterLabel(letter, driveName)
 				}
 			}
-			if cfg.Explorer && letter == "" {
+			if byHand {
 				removeFromExplorer(root)
 			}
 			_ = store.Save()
@@ -919,6 +1033,9 @@ func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 	removeFromExplorer(o.Root)
 	if err := cfapi.Unregister(o.Root); err != nil {
 		return kept, err
+	}
+	if long := longName(o.Root); shellRegistered(long) {
+		unregisterShell(cfg, long)
 	}
 	if len(kept) > 0 {
 		// The folder now holds ordinary files; forget it was a drive.

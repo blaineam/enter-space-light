@@ -9,6 +9,8 @@
 // package holds the rules that keep that from losing anything.
 package cloudfiles
 
+import "github.com/blaineam/enter-space-light/internal/cloudfiles/engine"
+
 // MountType is the value of mount/mount's mountType parameter.
 const MountType = "cloudfiles"
 
@@ -28,6 +30,23 @@ type Config struct {
 	Changed func()
 }
 
+// Options are one drive's settings.
+type Options struct {
+	ID, Name string
+	// KeepDeleted moves deleted files into a folder on the server.
+	KeepDeleted bool
+	// ExpireDays removes them after that many days; 0 keeps them.
+	ExpireDays int
+}
+
+// DeletedList is what a drive's trash holds.
+type DeletedList struct {
+	// Files are the latest of them; Total and Bytes count them all.
+	Files []engine.Deleted `json:"files"`
+	Total int              `json:"total"`
+	Bytes int64            `json:"bytes"`
+}
+
 // Status of one connected drive.
 type Status struct {
 	// Folder is the real folder behind the drive.
@@ -36,4 +55,7 @@ type Status struct {
 	Pending int
 	// Errors maps paths to why they couldn't be synced.
 	Errors map[string]string
+	// KeepsDeleted says deletes are kept on the server; CanKeep that the
+	// server is able to.
+	KeepsDeleted, CanKeep bool
 }

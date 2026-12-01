@@ -281,6 +281,9 @@ func cloudDrive(t *testing.T, c *client.Client, home string, get func() status, 
 	time.Sleep(10 * time.Second) // the first sync after connecting
 	var names []string
 	must(t, filepath.WalkDir(server, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() && d.Name() == ".enterspace" {
+			return filepath.SkipDir // deleted files, checked elsewhere
+		}
 		if err == nil && !d.IsDir() {
 			r, _ := filepath.Rel(server, p)
 			names = append(names, filepath.ToSlash(r))

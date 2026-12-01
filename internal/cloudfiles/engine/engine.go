@@ -17,6 +17,7 @@ import (
 	"github.com/rclone/rclone/fs/accounting"
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/rclone/rclone/lib/encoder"
+	"github.com/rclone/rclone/lib/random"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -53,6 +54,9 @@ type Config struct {
 	Local    Local
 	Store    *Store
 	ReadOnly bool
+	// KeepDeleted moves deleted files into a folder on the server instead
+	// of destroying them. Only set it where CanKeepDeleted says yes.
+	KeepDeleted bool
 	// Encoding makes remote names legal in the local folder.
 	Encoding encoder.MultiEncoder
 	// Settle is how long a file must be left alone before it is uploaded.
@@ -94,6 +98,12 @@ type Engine struct {
 	deletes  int
 	// aside holds saves in progress, by the original's path.
 	aside map[string]abandoned
+
+	// trashID marks the trash folders this engine makes. tried is guarded
+	// by mu, and trashMu keeps restoring and emptying apart.
+	trashID string
+	tried   map[string]attempt
+	trashMu sync.Mutex
 }
 
 // rejection counts uploads of one version that the server stored wrongly.
@@ -152,7 +162,8 @@ func New(c Config) *Engine {
 		c.Device = "this computer"
 	}
 	return &Engine{c: c, mu: make(chan struct{}, 1), claims: newClaims(), missing: map[string]miss{},
-		failed: map[string]string{}, skipped: map[string]bool{}, rejected: map[string]rejection{}, aside: map[string]abandoned{}, deleting: map[string]deletion{}}
+		failed: map[string]string{}, skipped: map[string]bool{}, rejected: map[string]rejection{}, aside: map[string]abandoned{}, deleting: map[string]deletion{},
+		trashID: random.String(6), tried: map[string]attempt{}}
 }
 
 // ---- names ----
@@ -1071,7 +1082,12 @@ func (e *Engine) deleteNow(ctx context.Context, rel string, isDir bool, version 
 	if !known || !samePrint(rec.Print, e.print(ctx, r.obj)) || version != "" && !samePrint(version, e.print(ctx, r.obj)) {
 		return ErrRemoteChanged
 	}
-	if err := operations.DeleteFile(ctx, r.obj); err != nil {
+	if e.c.KeepDeleted {
+		err = e.keep(ctx, r.obj)
+	} else {
+		err = operations.DeleteFile(ctx, r.obj)
+	}
+	if err != nil {
 		return err
 	}
 	e.c.Store.Forget(rel)

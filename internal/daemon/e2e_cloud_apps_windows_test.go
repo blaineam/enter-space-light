@@ -16,6 +16,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
 	"github.com/blaineam/enter-space-light/internal/client"
 	"github.com/blaineam/enter-space-light/internal/paths"
@@ -99,10 +101,13 @@ func (d *appDrive) waitFor(want string) {
 func (d *appDrive) at(p string) string  { return filepath.Join(d.root, filepath.FromSlash(p)) }
 func (d *appDrive) srv(p string) string { return filepath.Join(d.server, filepath.FromSlash(p)) }
 
-// serverFiles lists every file on the server.
+// serverFiles lists every file on the server, apart from deleted ones.
 func (d *appDrive) serverFiles() []string {
 	var out []string
 	_ = filepath.WalkDir(d.server, func(p string, e os.DirEntry, err error) error {
+		if err == nil && e.IsDir() && e.Name() == ".enterspace" {
+			return filepath.SkipDir
+		}
 		if err == nil && !e.IsDir() {
 			r, _ := filepath.Rel(d.server, p)
 			out = append(out, filepath.ToSlash(r))
@@ -111,6 +116,58 @@ func (d *appDrive) serverFiles() []string {
 	})
 	sort.Strings(out)
 	return out
+}
+
+// inTrash reports whether the server keeps a deleted file of this content
+// that was at p.
+func (d *appDrive) inTrash(p, content string) bool {
+	found := false
+	_ = filepath.WalkDir(filepath.Join(d.server, ".enterspace", "trash"), func(full string, e os.DirEntry, err error) error {
+		if err == nil && !e.IsDir() && strings.HasSuffix(filepath.ToSlash(full), "/"+p) {
+			if b, err := os.ReadFile(full); err == nil && string(b) == content {
+				found = true
+			}
+		}
+		return nil
+	})
+	return found
+}
+
+// deletedList is what the app offers to restore.
+type deletedList struct {
+	Files []struct{ ID, Path string }
+	Total int
+}
+
+func (d *appDrive) deleted() (l deletedList) {
+	d.t.Helper()
+	must(d.t, d.c.Do(http.MethodGet, "/api/mounts/"+d.id+"/deleted", nil, &l))
+	return l
+}
+
+// restore asks the app to put the deleted file at p back, and checks that it
+// arrives on the server and in the drive.
+func (d *appDrive) restore(p, content string) {
+	d.t.Helper()
+	for _, f := range d.deleted().Files {
+		if f.Path != p {
+			continue
+		}
+		var r struct{ Path string }
+		must(d.t, d.c.Do(http.MethodPost, "/api/mounts/"+d.id+"/deleted/restore", map[string]string{"id": f.ID}, &r))
+		if r.Path != p {
+			d.t.Fatalf("restored %s as %s", p, r.Path)
+		}
+		eventually(d.t, 3*time.Minute, p+" to be back in the drive", func() bool {
+			got, err := psTry("Get-Content -Raw -LiteralPath "+q(d.at(p)), 45*time.Second)
+			return err == nil && got == content
+		})
+		if b, err := os.ReadFile(d.srv(p)); err != nil || string(b) != content {
+			d.t.Errorf("%s wasn't restored on the server: %q %v", p, b, err)
+		}
+		return
+	}
+	d.t.Errorf("%s isn't offered for restoring: %+v", p, d.deleted())
 }
 
 // onServer waits for the server to hold exactly these files, and keeps
@@ -387,19 +444,24 @@ func recycleBinDeletes(t *testing.T, c *client.Client, home string, get func() s
 		here, there := lerr == nil, serr == nil
 		t.Logf("Recycle Bin delete of %s: error=%v %s | in the drive: %v, on the server: %v", file, err, out, here, there)
 		bin, unreadable := recycled(t, content)
-		t.Logf("  in the Recycle Bin and readable: %v; unreadable candidates: %v", bin, unreadable)
-		if !there && unreadable && !bin {
-			t.Errorf("%s: gone from the server, and the Recycle Bin copy can't be read", file)
-		}
+		kept := d.inTrash(file, content)
+		t.Logf("  in the Recycle Bin and readable: %v; unreadable candidates: %v; kept on the server: %v", bin, unreadable, kept)
 		switch {
 		case here != there:
 			t.Errorf("%s: the drive and the server disagree (drive %v, server %v)", file, here, there)
 		case !there && err != nil:
 			t.Errorf("%s: Windows reported failure but the file is gone", file)
-		case !there && len(d.root) > 3 && !bin:
-			// A folder drive is on C:, which has a Recycle Bin. (Drive
-			// letters made this way have none: delete is permanent.)
-			t.Errorf("%s: sent to the Recycle Bin, but it isn't there", file)
+		case !there && !kept:
+			// Whatever Windows' Recycle Bin did, the server must still
+			// have it.
+			t.Errorf("%s: deleted from the server and not in Deleted files", file)
+		case !there:
+			d.restore(file, content)
+			run(t, "Remove-Item -LiteralPath "+q(d.at(file))+" -Force")
+			eventually(t, time.Minute, "the restored file to be deleted again", func() bool {
+				_, err := os.Stat(d.srv(file))
+				return os.IsNotExist(err)
+			})
 		}
 	}
 	if _, err := os.Stat(d.srv("online.txt")); err == nil {
@@ -410,6 +472,9 @@ func recycleBinDeletes(t *testing.T, c *client.Client, home string, get func() s
 			_, err := os.Stat(d.srv("online.txt"))
 			return os.IsNotExist(err)
 		})
+		if !d.inTrash("online.txt", "recycle me, never downloaded "+name) {
+			t.Error("a deliberately deleted file isn't in Deleted files")
+		}
 	}
 	if _, err := os.Stat(d.srv("keep.txt")); err != nil {
 		t.Error("an untouched file disappeared")
@@ -435,16 +500,29 @@ func recycleBinFolder(t *testing.T, c *client.Client, home string, get func() st
 		if b, err := os.ReadFile(d.srv(p)); err == nil && string(b) == content {
 			continue
 		}
-		list, _ := psTry(`$ErrorActionPreference='SilentlyContinue'; Get-ChildItem -Force -Recurse -File -LiteralPath 'C:\$Recycle.Bin' | Where-Object { $_.Length -eq `+itoa(len(content))+` } | ForEach-Object FullName`, time.Minute)
-		found := false
-		for _, f := range strings.Split(list, "\n") {
-			if got, err := psTry("Get-Content -Raw -LiteralPath "+q(strings.TrimSpace(f)), 45*time.Second); err == nil && got == content {
-				found = true
-			}
+		if !d.inTrash(p, content) {
+			t.Errorf("%s: gone from the server and not in Deleted files", p)
 		}
-		if !found {
-			t.Errorf("%s is neither on the server nor readable in the Recycle Bin", p)
+	}
+	if t.Failed() {
+		return
+	}
+	// Everything that went can be had back.
+	for p, content := range files {
+		if _, err := os.Stat(d.srv(p)); os.IsNotExist(err) {
+			d.restore(p, content)
 		}
+	}
+	// Emptying is what destroys.
+	run(t, "Remove-Item -LiteralPath "+q(d.at("keep.txt"))+" -Force")
+	eventually(t, time.Minute, "keep.txt in Deleted files", func() bool { return d.inTrash("keep.txt", "keep") })
+	var emptied struct{ Removed int }
+	must(t, d.c.Do(http.MethodPost, "/api/mounts/"+d.id+"/deleted/empty", nil, &emptied))
+	if emptied.Removed < 1 || d.deleted().Total != 0 || d.inTrash("keep.txt", "keep") {
+		t.Errorf("emptying removed %d and left %+v", emptied.Removed, d.deleted())
+	}
+	if b, err := os.ReadFile(d.srv("album/unseen.txt")); err != nil || string(b) != files["album/unseen.txt"] {
+		t.Errorf("emptying touched a restored file: %q %v", b, err)
 	}
 }
 
@@ -574,7 +652,85 @@ func namedLetter(t *testing.T, c *client.Client, home string, get func() status)
 	}
 }
 
+// Explorer only offers cloud status, "Free up space" and "Always keep on this
+// device" for folders it has its own record of. It may only have one while
+// deletes are kept on the server.
+func shownInExplorer(t *testing.T, c *client.Client, home string, get func() status) {
+	d := newAppDrive(t, c, home, get, "explorer", "", map[string]string{"a.txt": "one", "online.txt": "never opened"})
+	records := func() []string {
+		k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager`, registry.ENUMERATE_SUB_KEYS)
+		if errors.Is(err, registry.ErrNotExist) {
+			return nil
+		}
+		must(t, err)
+		defer func() { _ = k.Close() }()
+		all, err := k.ReadSubKeyNames(-1)
+		must(t, err)
+		var ours []string
+		for _, n := range all {
+			if sk, err := registry.OpenKey(k, n, registry.QUERY_VALUE); err == nil {
+				if v, _, err := sk.GetStringValue("DisplayNameResource"); err == nil && v == "explorer" {
+					ours = append(ours, n)
+				}
+				_ = sk.Close()
+			}
+		}
+		return ours
+	}
+	if got := records(); len(got) != 1 {
+		t.Fatalf("Explorer's records of the drive: %q", got)
+	}
+	letter := strings.TrimSuffix(d.root, `\`)
+	label := run(t, "(New-Object -ComObject Shell.Application).NameSpace(17).ParseName("+q(letter+`\`)+").Name")
+	if !strings.HasPrefix(label, "explorer (") {
+		t.Errorf("the drive letter is shown as %q", label)
+	}
+	run(t, "Get-ChildItem -LiteralPath "+q(d.root)+" | Out-Null; Get-Content -LiteralPath "+q(d.at("a.txt"))+" | Out-Null")
+
+	// Turning keeping off must take the drive out of Explorer, without
+	// losing anything on either side.
+	setKeep := func(keep bool) {
+		t.Helper()
+		must(t, c.Do(http.MethodPut, "/api/mounts/"+d.id, map[string]any{"name": "explorer", "remote": "explorer:", "mountPoint": "", "autoMount": true, "permanentDelete": !keep}, nil))
+		time.Sleep(15 * time.Second)
+		d.waitFor("mounted")
+		d.root, _ = d.state()
+		if len(d.root) == 2 {
+			d.root += `\`
+		}
+		eventually(t, 2*time.Minute, "the files to be there", func() bool {
+			_, a := os.Lstat(d.at("a.txt"))
+			_, b := os.Lstat(d.at("online.txt"))
+			return a == nil && b == nil
+		})
+		d.onServer("a.txt", "online.txt")
+		for p, want := range map[string]string{"a.txt": "one", "online.txt": "never opened"} {
+			if got := run(t, "Get-Content -Raw -LiteralPath "+q(d.at(p))); got != want {
+				t.Errorf("%s reads %q", p, got)
+			}
+		}
+	}
+	setKeep(false)
+	if got := records(); len(got) != 0 {
+		t.Fatalf("not keeping deleted files, but Explorer still has: %q", got)
+	}
+	setKeep(true)
+	t.Logf("Explorer's records after turning keeping back on: %q", records())
+	if got := records(); len(got) != 1 {
+		t.Errorf("turning keeping back on didn't return the drive to Explorer: %q", got)
+	}
+
+	must(t, c.Do(http.MethodDelete, "/api/mounts/"+d.id, nil, nil))
+	eventually(t, 60*time.Second, "Explorer to forget the removed drive", func() bool { return len(records()) == 0 })
+}
+
 func cloudApps(t *testing.T, c *client.Client, home string, get func() status) {
+	t.Run("shown in Explorer", func(t *testing.T) {
+		if os.Getenv("ESL_E2E_SHELL") != "1" {
+			t.Skip("set ESL_E2E_SHELL=1: it registers the test's drives with Explorer")
+		}
+		shownInExplorer(t, c, home, get)
+	})
 	t.Run("the drive letter has the drive's name", func(t *testing.T) {
 		if os.Getenv("ESL_E2E_SHELL") != "1" {
 			t.Skip("set ESL_E2E_SHELL=1: it changes how Explorer shows the test's drives")

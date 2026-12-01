@@ -38,12 +38,35 @@ type Mount struct {
 	MountPoint string `json:"mountPoint"`
 	// Driver picks how a Windows drive is made: DriverBuiltIn or
 	// DriverWinFsp. Other systems ignore it.
-	Driver    string `json:"driver,omitempty"`
-	AutoMount bool   `json:"autoMount"`
-	ReadOnly  bool   `json:"readOnly"`
+	Driver string `json:"driver,omitempty"`
+	// PermanentDelete turns off keeping deleted files on the server
+	// (built-in Windows drive only).
+	PermanentDelete bool `json:"permanentDelete,omitempty"`
+	// DeletedDays is how long they are kept: 0 means DefaultDeletedDays,
+	// KeepForever until the user empties them.
+	DeletedDays int  `json:"deletedDays,omitempty"`
+	AutoMount   bool `json:"autoMount"`
+	ReadOnly    bool `json:"readOnly"`
 	// Options are raw rclone option overrides by CLI name without "--"
 	// (e.g. "vfs_cache_mode": "writes"). They win over automatic tuning.
 	Options map[string]string `json:"options,omitempty"`
+}
+
+// How long deleted files are kept.
+const (
+	DefaultDeletedDays = 30
+	KeepForever        = -1
+)
+
+// ExpireDays is the age at which deleted files are removed, or 0 for never.
+func (m Mount) ExpireDays() int {
+	switch {
+	case m.DeletedDays == 0:
+		return DefaultDeletedDays
+	case m.DeletedDays < 0:
+		return 0
+	}
+	return m.DeletedDays
 }
 
 // Windows drive types.
@@ -203,6 +226,9 @@ func (s *Settings) Validate() error {
 		}
 		if m.Driver != DriverBuiltIn && m.Driver != DriverWinFsp {
 			return fmt.Errorf("mount %q: unknown drive type %q", m.Name, m.Driver)
+		}
+		if m.DeletedDays < KeepForever || m.DeletedDays > 3650 {
+			return fmt.Errorf("mount %q: deleted files can be kept for 1 to 3650 days, or forever", m.Name)
 		}
 		if err := checkOptions(m.Options); err != nil {
 			return fmt.Errorf("mount %q: %w", m.Name, err)

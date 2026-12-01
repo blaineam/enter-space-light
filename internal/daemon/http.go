@@ -55,6 +55,9 @@ func (d *Daemon) routes() http.Handler {
 	api.HandleFunc("POST /api/mounts/{id}/connect", d.mountAction(true))
 	api.HandleFunc("POST /api/mounts/{id}/disconnect", d.mountAction(false))
 	api.HandleFunc("POST /api/mounts/{id}/open", d.openMount)
+	api.HandleFunc("GET /api/mounts/{id}/deleted", d.deletedFiles)
+	api.HandleFunc("POST /api/mounts/{id}/deleted/restore", d.restoreDeleted)
+	api.HandleFunc("POST /api/mounts/{id}/deleted/empty", d.emptyDeleted)
 
 	api.HandleFunc("POST /api/jobs", d.createJob)
 	api.HandleFunc("PUT /api/jobs/{id}", d.updateJob)
@@ -222,10 +225,14 @@ type driveSync struct {
 	Failed  int    `json:"failed"`
 	// Error is one of the failures, to show.
 	Error string `json:"error,omitempty"`
+	// KeepsDeleted says deletes are kept on the server; CanKeep that the
+	// server is able to.
+	KeepsDeleted bool `json:"keepsDeleted"`
+	CanKeep      bool `json:"canKeep"`
 }
 
 func syncView(s cloudfiles.Status) *driveSync {
-	v := &driveSync{Folder: s.Folder, Pending: s.Pending, Failed: len(s.Errors)}
+	v := &driveSync{Folder: s.Folder, Pending: s.Pending, Failed: len(s.Errors), KeepsDeleted: s.KeepsDeleted, CanKeep: s.CanKeep}
 	names := make([]string, 0, len(s.Errors))
 	for name := range s.Errors {
 		names = append(names, name)

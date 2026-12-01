@@ -4,12 +4,15 @@ package cloudfiles
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/blaineam/enter-space-light/internal/cloudfiles/cfapi"
 )
 
 var (
@@ -109,6 +112,59 @@ func removeFromExplorer(root string) {
 		_ = k.Close()
 	}
 	shellChanged()
+}
+
+// shellID names a sync root to Explorer, in the form Windows requires:
+// provider!user's SID!something unique to this folder.
+func shellID(root string) (string, error) {
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return "", err
+	}
+	g := guidFor(strings.ToLower(root))
+	return "EnterSpaceLight!" + u.User.Sid.String() + "!" + strings.Trim(guidString(g), "{}"), nil
+}
+
+// registerShell tells Explorer about a drive's folder. That adds the sidebar
+// entry, the status column and the cloud commands.
+func registerShell(cfg Config, root, name string) error {
+	id, err := shellID(root)
+	if err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return cfapi.RegisterShell(cfapi.ShellRoot{ID: id, Path: root, Name: name, Icon: exe + ",0", Version: cfg.Version})
+}
+
+func unregisterShell(cfg Config, root string) {
+	id, err := shellID(root)
+	if err == nil {
+		err = cfapi.UnregisterShell(id)
+	}
+	if err != nil {
+		cfg.Logf("removing %s from Explorer: %v", root, err)
+	}
+}
+
+const syncRootRecords = `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager\`
+
+// shellRegistered asks Windows' own record whether Explorer knows the folder.
+// Anything but a clear "no" counts as yes: the answer decides whether deletes
+// must be kept.
+func shellRegistered(root string) bool {
+	id, err := shellID(root)
+	if err != nil {
+		return true
+	}
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, syncRootRecords+id, registry.QUERY_VALUE)
+	if err != nil {
+		return !errors.Is(err, registry.ErrNotExist)
+	}
+	_ = k.Close()
+	return true
 }
 
 // A letter made with DefineDosDevice shows the name of the disk the folder is
