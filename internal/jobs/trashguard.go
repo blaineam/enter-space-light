@@ -17,6 +17,7 @@ import (
 // alone, so options that get round that rule are refused:
 //
 //   - include rules are applied ahead of it;
+//   - a "!" in a "filter_from" file clears every rule before it;
 //   - "_config" and "_filter" replace settings wholesale;
 //   - "delete_excluded" deletes excluded files at the destination, and rclone
 //     can't protect any from it, so such a job doesn't run where there are
@@ -45,7 +46,7 @@ func deletesExcluded(j settings.Job) bool {
 func checkOptions(j settings.Job) error {
 	for k := range j.Options {
 		switch optionName(k) {
-		case "include", "include_from", "includerule", "includefrom", "_config", "_filter":
+		case "include", "include_from", "includerule", "includefrom", "filter_from", "filterfrom", "_config", "_filter":
 			return fmt.Errorf("the option %q would let this sync delete Enter Space's own folders (deleted files and backup records). Remove it, and use filter rules (“+ …” and “- …”) instead", k)
 		}
 	}

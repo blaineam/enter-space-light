@@ -279,7 +279,7 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 	}
 	// Two drives on one folder could disagree about keeping deleted files,
 	// and the second would change what Explorer knows under the first.
-	free, err := reserve(longName(root))
+	free, err := reserve(expand(root, longName))
 	if err != nil {
 		cancel()
 		return nil, nil, "", err

@@ -36,11 +36,13 @@ A drive has one of two types, chosen when you add or edit it:
 
 With the built-in type:
 
-- **Deleted files are kept on the server** for 30 days by default. Deleting moves the server’s copy into a hidden folder, `.enterspace/trash`, which uses space there. Open **Deleted files** on the drive to restore or permanently remove them. Choose 7, 30 or 90 days, until you empty them, or not at all.
+- **Files deleted from the server are kept there** for 30 days by default. Deleting moves the server’s copy into a hidden folder, `.enterspace/trash`, which uses space there. Open **Deleted files** on the drive to restore or permanently remove them. Choose 7, 30 or 90 days, until you empty them, or not at all.
   - A file replaced by moving or renaming another over it is kept too. Saving changes into a file keeps no earlier version.
-  - Each PC removes only what it deleted itself, using its own limit and clock. If you reinstall, older deleted files stay until you empty them.
+  - **It holds only what had reached the server.** A new file, or changes that haven’t uploaded yet, aren’t in it. Deleting them can be permanent, especially on a drive letter.
+  - **Empty** removes everything listed, including what other PCs deleted. Automatically, each PC removes only what it deleted itself, using its own limit and clock. If you reinstall, older deleted files stay until you empty them.
+  - Only this app protects the folder. Another tool that syncs or cleans the same storage without excluding `.enterspace/` (including `esl rclone`, run by hand) can destroy it.
   - It needs a server that can move or copy files itself. Where it can’t, the app says so and deleting is permanent.
-  - A sync with the `delete_excluded` option doesn’t run where there are deleted files, because it would destroy them. The options `include`, `include_from`, `_config` and `_filter` are refused for every sync: use filter rules instead.
+  - A sync with the `delete_excluded` option would destroy them, so it doesn’t start if its destination already holds some. That is checked before it runs: don’t delete files there on a drive while it is running. The options `include`, `include_from`, `filter_from`, `_config` and `_filter` are refused for every sync: use filter rules instead.
 - **“Free up space”, “Always keep on this device” and cloud status icons** are in the drive’s own entry in File Explorer’s sidebar. The drive letter’s view doesn’t show them. They’re offered while the drive keeps deleted files (or is read-only), because without that, “send to Recycle Bin” could permanently destroy a file that was never downloaded.
 - **Large files may not start until fully downloaded.** Windows can pass the first bytes to a program while the rest arrives, but Microsoft Defender’s real-time protection, which is on by default, may scan the file first and so wait for all of it. In our Windows 11 test, the first bytes of a 120 MB file limited to 2 MB/s arrived after 59 seconds; with that protection off (GitHub’s test machines, which turn it off), under a second. We haven’t measured the WinFsp type with Defender on.
 - A file changed on both sides is **kept twice**: the server's version keeps the name, and this PC's is saved beside it as `name (conflict, PC date).ext`.
@@ -50,7 +52,7 @@ With the built-in type:
 - Temporary and unfinished files (`.partial`, `.crdownload`, `desktop.ini`…) aren't uploaded, and a synced file can't be renamed to such a name. A rename to `.tmp` is allowed, because many programs save that way; if no new version takes the old name within 30 seconds, the file gets its old name back.
 - A downloaded file's changes can get stuck if it was only partly downloaded and the server's copy then changed. The app shows an error and leaves both alone.
 - Renaming or moving things in the drive's folder **while the app isn't running** may be undone when it starts, or leave a second copy.
-- **Windows’ Recycle Bin is not the safety net; Deleted files is.** A drive letter has no Recycle Bin. In the drive’s sidebar entry, or on a drive set up as a folder, recycling a file that was never downloaded reports success but puts nothing in the Recycle Bin. With keeping turned off, deleting on a drive letter is permanent, on the server too.
+- **For files already on the server, rely on Deleted files, not Windows’ Recycle Bin.** A drive letter has no Recycle Bin. In the drive’s sidebar entry, or on a drive set up as a folder, recycling a file that was never downloaded reports success but puts nothing in the Recycle Bin. With keeping turned off, deleting on a drive letter is permanent, on the server too.
 - Moving a file that was never downloaded **out** of the drive can be refused. If it is, it stays where it was: copy it instead.
 - A delete reaches the server a few seconds after the file has gone from the PC. If the server refuses it then, or the app stops first, the file shows up again.
 - Online-only documents without a fixed size (such as Google Docs) aren't shown, and of two names differing only in capitals, one is shown.

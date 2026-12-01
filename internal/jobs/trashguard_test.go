@@ -78,7 +78,7 @@ func TestDeleteExcludedFindsABucketsDeletedFiles(t *testing.T) {
 }
 
 func TestOptionsThatGetRoundTheProtectionAreRefused(t *testing.T) {
-	for _, k := range []string{"include", "--include", "include-from", "include_from", "IncludeRule", "_config", "_filter"} {
+	for _, k := range []string{"include", "--include", "include-from", "include_from", "IncludeRule", "filter_from", "--filter-from", "FilterFrom", "_config", "_filter"} {
 		if err := guardTrash(context.Background(), settings.Job{Options: map[string]string{k: "**"}}, t.TempDir()); err == nil {
 			t.Errorf("%q was allowed", k)
 		}

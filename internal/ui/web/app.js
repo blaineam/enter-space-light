@@ -391,7 +391,7 @@ async function deletedDialog(m) {
     } catch (x) { fill(list); err.textContent = x.message; }
   }
   empty.onclick = async () => {
-    if (!confirm(`Permanently delete all ${total} deleted ${total === 1 ? 'file' : 'files'} of “${m.name}” from the server? This can’t be undone.`)) return;
+    if (!confirm(`Permanently delete all ${total} deleted ${total === 1 ? 'file' : 'files'} of “${m.name}” from the server, including those deleted on other computers? This can’t be undone.`)) return;
     empty.disabled = true; err.textContent = '';
     try { const r = await api('POST', `/api/mounts/${m.id}/deleted/empty`); toast(`${r.removed} removed for good`); }
     catch (x) { err.textContent = x.message; }
