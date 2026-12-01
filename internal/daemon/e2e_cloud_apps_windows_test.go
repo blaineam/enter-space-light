@@ -195,13 +195,15 @@ proc = subprocess.Popen([soffice, "--headless", "--norestore", "--nolockcheck",
 try:
     local = uno.getComponentContext()
     resolver = local.ServiceManager.createInstanceWithContext("com.sun.star.bridge.UnoUrlResolver", local)
-    for attempt in range(120):
+    # The first launch with a new profile can take minutes on a slow PC.
+    started = time.time()
+    while time.time() - started < 300 and proc.poll() is None:
         try:
             ctx = resolver.resolve("uno:pipe,name=eslqa;urp;StarOffice.ComponentContext"); break
         except Exception:
             time.sleep(1)
     else:
-        sys.exit("LibreOffice didn't start")
+        sys.exit("LibreOffice didn't start after %ds, exit code %s" % (time.time() - started, proc.poll()))
     desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     hidden = (prop("Hidden", True),)
     url = uno.systemPathToFileUrl(path)
@@ -259,7 +261,7 @@ func libreOfficeSaves(t *testing.T, c *client.Client, home string, get func() st
 	profile := filepath.Join(home, "lo-profile")
 	office := func(mode, path, text string) {
 		t.Helper()
-		if out, err := command(t, 4*time.Minute, python, script, soffice, profile, mode, path, text); err != nil {
+		if out, err := command(t, 8*time.Minute, python, script, soffice, profile, mode, path, text); err != nil {
 			t.Fatalf("LibreOffice %s %s: %v\n%s", mode, path, err, out)
 		}
 	}
