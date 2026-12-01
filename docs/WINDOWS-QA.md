@@ -80,9 +80,9 @@ the most serious kind of failure.
 1. Do this with a drive-letter drive and again with a folder drive. For the
    folder drive, check it appears in Explorer's sidebar.
 2. Opening a folder downloads nothing. Opening a file downloads it. Right-click
-   offers **Free up space** and **Always keep on this device**; both work.
-   For a drive with a letter, use its sidebar entry (the letter view has no
-   cloud status), and check the letter shows the drive’s name.
+   offers no cloud commands (expected, see ARCHITECTURE). `attrib +U -P`
+   releases a downloaded file and `attrib +P -U` brings it back. A drive
+   letter shows the drive’s name.
 3. Save over a file from **Word** (or LibreOffice), Notepad, VS Code and an
    image editor. The server must end with exactly the new version, with no
    `conflict` copies and no leftover temporary files.

@@ -31,12 +31,12 @@ A drive has one of two types, chosen when you add or edit it:
 | To install | Nothing | The separate [WinFsp](https://winfsp.dev) driver (`winget install WinFsp.WinFsp`, or from the app) |
 | How it works | A synced folder, like OneDrive's Files On-Demand, with a drive letter pointing at it | A virtual disk that reads from the server as programs ask |
 | Opening a file | Downloads it and keeps it on this PC. A large file may not open until all of it has arrived (see below) | Reads the parts needed, through a size-limited cache |
-| Disk space | Downloaded files stay until you choose **Free up space** (or Windows Storage Sense does it) | The cache is trimmed automatically |
+| Disk space | Downloaded files stay on the PC. File Explorer has no “Free up space” command for this drive; see below | The cache is trimmed automatically |
 | Saving | Saved on this PC at once, uploaded a few seconds later | The same, from the cache |
 
 With the built-in type:
 
-- Each drive also has its own entry in File Explorer’s sidebar. **Cloud status icons, “Free up space” and “Always keep on this device” appear there** (the drive’s real folder), not when browsing by its drive letter.
+- **File Explorer shows no cloud status icons, “Free up space” or “Always keep on this device”.** To release a file’s local copy, run `attrib +U -P "X:\path\file"`; to keep it on the PC, `attrib +P -U "X:\path\file"`. Explorer offers those commands only for folders registered with it, and in our Windows 11 test that registration made “send to Recycle Bin” permanently delete files that had never been downloaded, from the server too. So we don’t register.
 - **Large files may not start until fully downloaded.** Windows can pass the first bytes to a program while the rest arrives, but Microsoft Defender’s real-time protection, which is on by default, may scan the file first and so wait for all of it. In our Windows 11 test, the first bytes of a 120 MB file limited to 2 MB/s arrived after 59 seconds; with that protection off (GitHub’s test machines, which turn it off), under a second. We haven’t measured the WinFsp type with Defender on.
 - A file changed on both sides is **kept twice**: the server's version keeps the name, and this PC's is saved beside it as `name (conflict, PC date).ext`.
 - Deleting or renaming needs the server. If it can't be reached, Windows reports an error and nothing changes.

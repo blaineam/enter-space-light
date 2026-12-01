@@ -166,7 +166,7 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 	mu.Lock()
 	cfg := config
 	id := assigned[strings.ToUpper(mountPoint)]
-	label := names[strings.ToUpper(mountPoint)]
+	driveName := names[strings.ToUpper(mountPoint)]
 	mu.Unlock()
 	if cfg.StateDir == "" {
 		return nil, nil, "", errors.New("cloud drives aren't set up")
@@ -227,19 +227,7 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 		cancel()
 		return nil, nil, "", err
 	}
-	if label == "" {
-		label = filepath.Base(root)
-	}
-	// Explorer first: it is what gives files their cloud status, "Free up
-	// space" and "Always keep on this device". It refuses a folder that is
-	// already registered by another route, so it comes before our own
-	// registration, which then sets the exact policies.
-	if cfg.Explorer {
-		removeLegacySidebarEntry(root)
-		if err := registerShell(cfg, root, label); err != nil {
-			cfg.Logf("%s: Explorer won't show cloud status or \"Free up space\" for this drive: %v", label, err)
-		}
-	}
+	label := filepath.Base(root)
 	if err := cfapi.Register(root, providerName, cfg.Version, []byte(remote), guidFor("provider")); err != nil {
 		cancel()
 		return nil, nil, "", fmt.Errorf("registering %s with Windows: %w", root, err)
@@ -275,7 +263,12 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 		}
 		actual = letter
 		if cfg.Explorer {
-			setLetterLabel(letter, label)
+			setLetterLabel(letter, driveName)
+		}
+	}
+	if cfg.Explorer && letter == "" {
+		if err := addToExplorer(root, label); err != nil {
+			cfg.Logf("adding %s to Explorer's sidebar: %v", label, err)
 		}
 	}
 	mu.Lock()
@@ -313,8 +306,11 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 			if letter != "" {
 				unsubstitute(letter, root)
 				if cfg.Explorer {
-					clearLetterLabel(letter, label)
+					clearLetterLabel(letter, driveName)
 				}
+			}
+			if cfg.Explorer && letter == "" {
+				removeFromExplorer(root)
 			}
 			_ = store.Save()
 			done <- nil
@@ -920,12 +916,9 @@ func cleanup(cfg Config, stateDir string, o owner) (kept []string, err error) {
 	if cerr := conn.Close(); cerr != nil {
 		cfg.Logf("clearing %s: %v", f.root, cerr)
 	}
+	removeFromExplorer(o.Root)
 	if err := cfapi.Unregister(o.Root); err != nil {
 		return kept, err
-	}
-	if cfg.Explorer {
-		removeLegacySidebarEntry(o.Root)
-		unregisterShell(cfg, o.Root)
 	}
 	if len(kept) > 0 {
 		// The folder now holds ordinary files; forget it was a drive.
