@@ -169,8 +169,10 @@ func shorten(name string, n int) string {
 }
 
 // replace moves src to remote in place of old. rclone's own move deletes the
-// destination first, so a failed move would leave neither.
-func (e *Engine) replace(ctx context.Context, src fs.Object, remote string, old fs.Object) (fs.Object, error) {
+// destination first, so a failed move would leave neither. discard, if given,
+// is handed the replaced file and the name it had, instead of it being
+// deleted.
+func (e *Engine) replace(ctx context.Context, src fs.Object, remote string, old fs.Object, discard func(context.Context, fs.Object, string) error) (fs.Object, error) {
 	if old == nil {
 		return e.move(ctx, src, remote)
 	}
@@ -190,7 +192,12 @@ func (e *Engine) replace(ctx context.Context, src fs.Object, remote string, old 
 		}
 		return nil, err
 	}
-	if err := operations.DeleteFile(ctx, aside); err != nil {
+	if discard != nil {
+		err = discard(ctx, aside, oldName)
+	} else {
+		err = operations.DeleteFile(ctx, aside)
+	}
+	if err != nil {
 		e.c.Logf("the previous version of %q is still on the server as %q: %v", remote, aside.Remote(), err)
 	}
 	return moved, nil
@@ -297,7 +304,7 @@ func (e *Engine) upload(ctx context.Context, rel, remote string, existing *remot
 			err = errors.New("the upload arrived damaged")
 		}
 		if err == nil {
-			obj, err = e.replace(ctx, obj, remote, old)
+			obj, err = e.replace(ctx, obj, remote, old, nil)
 		}
 		if err != nil {
 			// Only ever the temporary file.

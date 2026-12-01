@@ -35,8 +35,9 @@ const (
 	maxListed = 2000
 )
 
-// CanKeepDeleted reports whether the server can move a file aside itself,
-// without it being downloaded and uploaded again.
+// CanKeepDeleted reports whether the server can move or copy a file itself.
+// (A server that then turns a particular copy down makes rclone send the file
+// through this computer.)
 func CanKeepDeleted(f fs.Fs) bool { return operations.CanServerSideMove(f) }
 
 // bucketTop reports a drive whose top-level folders are buckets. Wrappers such
@@ -46,14 +47,22 @@ func bucketTop(f fs.Fs) bool {
 	return ft.BucketBased && ft.UnWrap == nil && f.Root() == ""
 }
 
+// NewTrashID makes a Config.TrashID.
+func NewTrashID() string { return random.String(6) }
+
+var trashIDName = regexp.MustCompile(`^[0-9A-Za-z]{6}$`)
+
+// ValidTrashID reports whether id can be used as one.
+func ValidTrashID(id string) bool { return trashIDName.MatchString(id) }
+
 // attempt is a move into the trash that failed, to be tried at the same place
 // again: otherwise every retry could leave another copy behind.
-type attempt struct{ target, print string }
+type attempt struct{ target, print, day string }
 
-// keep moves a server file into the trash. The caller holds the lock. Any
-// error leaves the file where it was: it is never deleted instead.
-func (e *Engine) keep(ctx context.Context, o fs.Object) error {
-	remote := o.Remote()
+// keep moves a server file into the trash, filed as if it were at remote (the
+// name it had). The caller holds the lock. Any error leaves the file where it
+// was: it is never deleted instead.
+func (e *Engine) keep(ctx context.Context, o fs.Object, remote string) error {
 	top, rest := "", remote
 	if bucketTop(e.c.Fs) {
 		if b, r, ok := strings.Cut(remote, "/"); ok {
@@ -61,11 +70,12 @@ func (e *Engine) keep(ctx context.Context, o fs.Object) error {
 		}
 	}
 	version := e.print(ctx, o)
+	day := e.c.Now().Format(dayFormat)
 	target := ""
-	if a, ok := e.tried[remote]; ok && a.print == version {
+	// Only within the day: the folder's date is when it expires from.
+	if a, ok := e.tried[remote]; ok && a.print == version && a.day == day {
 		target = a.target
 	} else {
-		day := e.c.Now().Format(dayFormat)
 		for n := 1; target == ""; n++ {
 			if n > 100 {
 				return fmt.Errorf("couldn't find a free name in Deleted files for %q", remote)
@@ -85,7 +95,7 @@ func (e *Engine) keep(ctx context.Context, o fs.Object) error {
 		}
 	}
 	if _, err := e.tryMove(ctx, o, target); err != nil {
-		e.tried[remote] = attempt{target: target, print: version}
+		e.tried[remote] = attempt{target: target, print: version, day: day}
 		return fmt.Errorf("the server couldn't move it to Deleted files: %w", err)
 	}
 	delete(e.tried, remote)
@@ -120,10 +130,11 @@ type trashed struct {
 	Deleted
 	original string // the server path it had
 	batch    string // the batch folder holding it
+	owner    string // the trashID of the engine that made the batch
 	obj      fs.Object
 }
 
-var trashName = regexp.MustCompile(`^((?:[^/]+/)?)\.enterspace/trash/(\d{4}-\d{2}-\d{2})_([0-9A-Za-z]{6}(?:~\d+)?)/(.+)$`)
+var trashName = regexp.MustCompile(`(?s)^((?:[^/]+/)?)\.enterspace/trash/(\d{4}-\d{2}-\d{2})_([0-9A-Za-z]{6}(?:~\d+)?)/(.+)$`)
 
 // parseTrash takes apart the server path of a file in the trash. Everything
 // that removes or restores goes through it, so nothing outside can be named.
@@ -151,6 +162,7 @@ func (e *Engine) parseTrash(remote string) (t trashed, ok bool) {
 	return trashed{
 		Deleted:  Deleted{ID: remote, Path: strings.Join(parts, "/"), Day: day},
 		original: top + rest,
+		owner:    id[:6],
 		batch:    top + trashRoot + "/" + day + "_" + id,
 	}, true
 }
@@ -227,82 +239,135 @@ func (e *Engine) Restore(ctx context.Context, id string) (string, error) {
 	}
 	e.trashMu.Lock()
 	defer e.trashMu.Unlock()
+	dir, name := path.Split(t.original)
+	ext := path.Ext(name)
+	if ext == name || len(ext) > 20 {
+		ext = ""
+	}
+	target := t.original
+	for range 10 {
+		done, err := e.restoreTo(ctx, id, target)
+		if err != nil {
+			return "", err
+		}
+		if done {
+			return e.localName(target), nil
+		}
+		target = dir + shorten(strings.TrimSuffix(name, ext), 180) + " (restored " + random.String(4) + ")" + ext
+	}
+	return "", fmt.Errorf("couldn't find a free name to restore %q to", t.Path)
+}
+
+// restoreTo moves the deleted file to target, unless something has that name.
+// It claims the name first: an upload to it may have found it free and still
+// be sending, and would then replace what was restored.
+func (e *Engine) restoreTo(ctx context.Context, id, target string) (bool, error) {
+	rel := e.localName(target)
+	release, err := e.claims.acquire(ctx, rel)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	if err := e.lock(ctx); err != nil {
-		return "", err
+		return false, err
 	}
 	defer e.unlock()
 	o, err := e.c.Fs.NewObject(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("it is no longer in Deleted files: %w", err)
+		return false, fmt.Errorf("it is no longer in Deleted files: %w", err)
 	}
-	target := t.original
-	for n := 0; ; n++ {
-		if n == 10 {
-			return "", fmt.Errorf("couldn't find a free name to restore %q to", t.Path)
-		}
-		taken, err := e.taken(ctx, target)
-		if err != nil {
-			return "", err
-		}
-		if !taken {
-			break
-		}
-		dir, name := path.Split(t.original)
-		ext := path.Ext(name)
-		if ext == name || len(ext) > 20 {
-			ext = ""
-		}
-		target = dir + shorten(strings.TrimSuffix(name, ext), 180) + " (restored " + random.String(4) + ")" + ext
+	// As the drive sees it (a name differing only in capitals would hide
+	// one of the two), and exactly as the server is asked.
+	shown, err := e.stat(ctx, rel)
+	if err != nil || shown != nil {
+		return false, err
+	}
+	if taken, err := e.taken(ctx, target); err != nil || taken {
+		return false, err
 	}
 	if _, err := e.tryMove(ctx, o, target); err != nil {
-		return "", err
+		return false, err
 	}
 	e.gen.Add(1)
-	parts := strings.Split(target, "/")
+	return true, nil
+}
+
+// localName is a server path as the drive shows it.
+func (e *Engine) localName(remote string) string {
+	parts := strings.Split(remote, "/")
 	for i := range parts {
 		parts[i] = e.c.Encoding.FromStandardName(parts[i])
 	}
-	return strings.Join(parts, "/"), nil
+	return strings.Join(parts, "/")
 }
 
-// EmptyTrash destroys deleted files: all of them for days 0, else those
-// deleted more than days days ago. Only the files it has listed go, one by
-// one, so one deleted while this runs is left alone, and no folder is ever
-// removed with anything in it.
-func (e *Engine) EmptyTrash(ctx context.Context, days int) (removed int, err error) {
+// EmptyTrash destroys everything in the trash, because someone asked for it.
+func (e *Engine) EmptyTrash(ctx context.Context) (removed int, err error) {
+	return e.destroy(ctx, func(trashed) bool { return true })
+}
+
+// Expire destroys what this drive on this computer deleted more than days
+// days ago. The trash is on the server, where other computers keep files too,
+// each for as long as its own user chose, so theirs are never touched.
+func (e *Engine) Expire(ctx context.Context, days int) (removed int, err error) {
+	if days <= 0 {
+		return 0, nil
+	}
+	cutoff := e.c.Now().AddDate(0, 0, -days).Format(dayFormat)
+	return e.destroy(ctx, func(t trashed) bool { return t.owner == e.trashID && t.Day < cutoff })
+}
+
+// destroy removes the deleted files that match. Only the files it has listed
+// go, one by one, so one deleted while this runs is left alone.
+func (e *Engine) destroy(ctx context.Context, match func(trashed) bool) (removed int, err error) {
 	if e.c.ReadOnly {
 		return 0, ErrReadOnly
 	}
-	if days < 0 {
-		return 0, nil
-	}
 	e.trashMu.Lock()
 	defer e.trashMu.Unlock()
-	cutoff := e.c.Now().AddDate(0, 0, -days).Format(dayFormat)
-	var old []trashed
+	var doomed []trashed
 	if err := e.walkTrash(ctx, func(t trashed) {
-		if days == 0 || t.Day < cutoff {
-			old = append(old, t)
+		if match(t) {
+			doomed = append(doomed, t)
 		}
 	}); err != nil {
 		return 0, err
 	}
+	today := e.c.Now().Format(dayFormat)
 	batches := map[string]bool{}
 	var failed error
-	for _, t := range old {
+	for _, t := range doomed {
 		if err := ctx.Err(); err != nil {
 			return removed, err
 		}
-		if err := operations.DeleteFile(ctx, t.obj); err != nil {
+		// Asked for again by its path: some servers delete by an identity
+		// that follows a file another computer has since restored.
+		o, err := e.c.Fs.NewObject(ctx, t.ID)
+		if errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, fs.ErrorDirNotFound) {
+			continue
+		}
+		if err == nil {
+			err = operations.DeleteFile(ctx, o)
+		}
+		if err != nil {
 			failed = err
 			continue
 		}
 		removed++
-		batches[t.batch] = true
+		// A folder made today may be receiving a file, and some servers
+		// remove a folder with whatever has just arrived in it.
+		if t.Day < today {
+			batches[t.batch] = true
+		}
 	}
 	for b := range batches {
+		if err := e.lock(ctx); err != nil {
+			return removed, err
+		}
 		// Removes only folders with nothing in them.
-		if err := operations.Rmdirs(ctx, e.c.Fs, b, false); err != nil {
+		err := operations.Rmdirs(ctx, e.c.Fs, b, false)
+		e.unlock()
+		if err != nil {
 			e.c.Logf("tidying Deleted files: %v", err)
 		}
 	}

@@ -373,8 +373,10 @@ async function deletedDialog(m) {
     try {
       const r = await api('GET', `/api/mounts/${m.id}/deleted`);
       total = r.total;
-      const kept = m.permanentDelete ? 'Keeping deleted files is off for this drive: new deletes are permanent.'
-        : m.deletedDays < 0 ? 'Kept until you empty them.' : `Removed for good after ${m.deletedDays || 30} days.`;
+      const keeping = m.sync && m.sync.keepsDeleted;
+      const kept = !keeping ? 'This drive isn’t keeping deleted files: new deletes are permanent.'
+        : m.permanentDelete || m.deletedDays < 0 ? 'Kept until you empty them.'
+        : `Files deleted on this PC are removed for good after ${m.deletedDays || 30} days. Those from other computers stay until their own limit, or until you empty them.`;
       summary.textContent = (total ? `${total} ${total === 1 ? 'file' : 'files'}, ${bytes(r.bytes)} on the server. ` : '')
         + kept + (total > (r.files || []).length ? ` Showing the latest ${r.files.length}.` : '');
       fill(list, ...(r.files || []).map((f) => h('div', { class: 'delrow' },

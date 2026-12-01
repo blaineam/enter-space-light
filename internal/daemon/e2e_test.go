@@ -39,6 +39,10 @@ type status struct {
 			MountPoint string `json:"mountPoint"`
 			Error      string `json:"error"`
 		} `json:"state"`
+		// Sync is set for connected built-in Windows drives.
+		Sync *struct {
+			Folder string `json:"folder"`
+		} `json:"sync"`
 	} `json:"mounts"`
 	Jobs []struct {
 		ID    string `json:"id"`

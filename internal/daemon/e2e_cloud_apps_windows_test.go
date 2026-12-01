@@ -481,6 +481,30 @@ func recycleBinDeletes(t *testing.T, c *client.Client, home string, get func() s
 	}
 }
 
+// Content that hasn't reached the server exists only on this PC. Recycling it
+// at once (within the quiet time before an upload) must leave it somewhere.
+func recycleUnsent(t *testing.T, c *client.Client, home string, get func() status) {
+	d := newAppDrive(t, c, home, get, "binunsent", filepath.Join(home, "mnt", "BinUnsent"), map[string]string{
+		"edited.txt": "as the server has it", "keep.txt": "keep",
+	})
+	run(t, "Get-Content -LiteralPath "+q(d.at("edited.txt"))+" | Out-Null")
+	for file, content := range map[string]string{
+		"edited.txt":   "edited here and never sent anywhere",
+		"brandnew.txt": "made here and never sent anywhere, brand new",
+	} {
+		out, err := ps(t, "Add-Type -AssemblyName Microsoft.VisualBasic; [IO.File]::WriteAllText("+q(d.at(file))+", "+q(content)+"); [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile("+q(d.at(file))+", 'OnlyErrorDialogs', 'SendToRecycleBin')")
+		time.Sleep(25 * time.Second)
+		here, _ := os.ReadFile(d.at(file))
+		onServer, _ := os.ReadFile(d.srv(file))
+		kept := d.inTrash(file, content)
+		bin, _ := recycled(t, content)
+		t.Logf("recycling unsent %s: error=%v %s | in the drive %q, on the server %q, in the server's Deleted files %v, in the Recycle Bin %v", file, err, out, here, onServer, kept, bin)
+		if string(here) != content && string(onServer) != content && !kept && !bin {
+			t.Errorf("%s: its only copy is gone", file)
+		}
+	}
+}
+
 // Recycling a folder that holds both downloaded and never-downloaded files:
 // whatever Windows does, every file must still be on the server or readable in
 // the Recycle Bin.
@@ -703,13 +727,32 @@ func shownInExplorer(t *testing.T, c *client.Client, home string, get func() sta
 			_, b := os.Lstat(d.at("online.txt"))
 			return a == nil && b == nil
 		})
-		d.onServer("a.txt", "online.txt")
-		for p, want := range map[string]string{"a.txt": "one", "online.txt": "never opened"} {
+		d.onServer("a.txt", "online.txt", "unsent.txt")
+		for p, want := range map[string]string{"a.txt": "changed, not sent", "online.txt": "never opened", "unsent.txt": "new, not sent"} {
 			if got := run(t, "Get-Content -Raw -LiteralPath "+q(d.at(p))); got != want {
 				t.Errorf("%s reads %q", p, got)
 			}
 		}
 	}
+	// Changes that haven't been sent must survive Windows forgetting and
+	// relearning the folder: make some while disconnected.
+	folder := ""
+	for _, x := range get().Mounts {
+		if x.ID == d.id && x.Sync != nil {
+			folder = x.Sync.Folder
+		}
+	}
+	if folder == "" {
+		t.Fatal("no folder reported for the drive")
+	}
+	must(t, c.Do(http.MethodPost, "/api/mounts/"+d.id+"/disconnect", nil, nil))
+	d.waitFor("unmounted")
+	run(t, "[IO.File]::WriteAllText("+q(filepath.Join(folder, "a.txt"))+", 'changed, not sent'); [IO.File]::WriteAllText("+q(filepath.Join(folder, "unsent.txt"))+", 'new, not sent')")
+	must(t, c.Do(http.MethodPut, "/api/mounts/"+d.id, map[string]any{"name": "explorer", "remote": "explorer:", "mountPoint": "", "autoMount": true, "permanentDelete": true}, nil))
+	must(t, c.Do(http.MethodPost, "/api/mounts/"+d.id+"/connect", nil, nil))
+	d.waitFor("mounted")
+	d.serverHolds("a.txt", "changed, not sent")
+	d.serverHolds("unsent.txt", "new, not sent")
 	setKeep(false)
 	if got := records(); len(got) != 0 {
 		t.Fatalf("not keeping deleted files, but Explorer still has: %q", got)
@@ -743,6 +786,7 @@ func cloudApps(t *testing.T, c *client.Client, home string, get func() status) {
 		recycleBinDeletes(t, c, home, get, filepath.Join(home, "mnt", "Bin"), "binfolder")
 	})
 	t.Run("Recycle Bin on a drive letter", func(t *testing.T) { recycleBinDeletes(t, c, home, get, "", "binletter") })
+	t.Run("Recycle Bin with unsent changes", func(t *testing.T) { recycleUnsent(t, c, home, get) })
 	t.Run("Recycle Bin on a whole folder", func(t *testing.T) { recycleBinFolder(t, c, home, get) })
 	t.Run("changes while disconnected", func(t *testing.T) { changesWhileDisconnected(t, c, home, get) })
 	t.Run("browsing during a slow upload", func(t *testing.T) { browsingDuringASlowUpload(t, c, home, get) })

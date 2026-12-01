@@ -52,3 +52,35 @@ func TestClaimRootProtectsExistingFiles(t *testing.T) {
 		t.Fatal("ownership")
 	}
 }
+
+func TestOneDrivePerFolder(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Cloud")
+	free, err := reserve(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reserve(root + string(filepath.Separator)); err == nil {
+		t.Fatal("two drives got one folder")
+	}
+	free()
+	free() // harmless twice
+	again, err := reserve(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
+}
+
+func TestADriveKeepsItsTrashMark(t *testing.T) {
+	dir := t.TempDir()
+	first, err := trashIDFor(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := trashIDFor(dir); err != nil || again != first {
+		t.Fatalf("%q then %q (%v)", first, again, err)
+	}
+	if other, err := trashIDFor(t.TempDir()); err != nil || other == first {
+		t.Fatalf("two drives share %q (%v)", other, err)
+	}
+}

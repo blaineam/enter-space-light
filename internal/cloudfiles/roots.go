@@ -10,6 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+
+	"github.com/blaineam/enter-space-light/internal/cloudfiles/engine"
 )
 
 // A drive's folder holds placeholders for one remote. Pointing a different
@@ -98,6 +101,45 @@ func claimRoot(stateDir, root, remote, driveID string) (string, error) {
 		return "", fmt.Errorf("folder %s still has files from %s; move them elsewhere or choose another folder", root, prev.Remote)
 	}
 	return dir, writeOwner(dir, owner{Root: root, Remote: remote, DriveID: driveID})
+}
+
+var (
+	reservedMu sync.Mutex
+	reserved   = map[string]bool{}
+)
+
+// reserve takes a folder for one drive until the returned func is called.
+func reserve(root string) (free func(), err error) {
+	key := stateKey(root)
+	reservedMu.Lock()
+	defer reservedMu.Unlock()
+	if reserved[key] {
+		return nil, fmt.Errorf("another drive is already using the folder %s", root)
+	}
+	reserved[key] = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			reservedMu.Lock()
+			defer reservedMu.Unlock()
+			delete(reserved, key)
+		})
+	}, nil
+}
+
+// trashIDFor is the drive's own mark on the deleted files it keeps, made once
+// and remembered with its records.
+func trashIDFor(stateDir string) (string, error) {
+	p := filepath.Join(stateDir, "trash-id")
+	b, err := os.ReadFile(p)
+	if err == nil && engine.ValidTrashID(strings.TrimSpace(string(b))) {
+		return strings.TrimSpace(string(b)), nil
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	id := engine.NewTrashID()
+	return id, os.WriteFile(p, []byte(id), 0o600)
 }
 
 // owned lists the state directories belonging to a drive.

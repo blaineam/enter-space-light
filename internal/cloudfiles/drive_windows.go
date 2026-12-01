@@ -127,10 +127,10 @@ func EmptyDeleted(ctx context.Context, mountPoint string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return d.engine.EmptyTrash(ctx, 0)
+	return d.engine.EmptyTrash(ctx)
 }
 
-// expireLoop empties out what has been in the trash long enough.
+// expireLoop removes what this drive deleted long enough ago.
 func (d *drive) expireLoop(days int) {
 	defer d.wg.Done()
 	t := time.NewTimer(2 * time.Minute)
@@ -141,7 +141,7 @@ func (d *drive) expireLoop(days int) {
 			return
 		case <-t.C:
 		}
-		if n, err := d.engine.EmptyTrash(d.ctx, days); err != nil && d.ctx.Err() == nil {
+		if n, err := d.engine.Expire(d.ctx, days); err != nil && d.ctx.Err() == nil {
 			d.cfg.Logf("emptying old Deleted files: %v", err)
 		} else if n > 0 {
 			d.cfg.Logf("removed %d files deleted more than %d days ago", n, days)
@@ -295,6 +295,19 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 		return nil, nil, "", err
 	}
 	root = longName(root)
+	// Two drives on one folder could disagree about keeping deleted files,
+	// and the second would change what Explorer knows under the first.
+	free, err := reserve(root)
+	if err != nil {
+		cancel()
+		return nil, nil, "", err
+	}
+	mounted := false
+	defer func() {
+		if !mounted {
+			free()
+		}
+	}()
 	store, err := engine.OpenStore(filepath.Join(state, itemsFile))
 	if err != nil {
 		cancel()
@@ -347,8 +360,13 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 		dirty: map[string]bool{}, pulls: map[string]bool{}, fetches: map[int64]map[int]fetching{},
 		kick: make(chan struct{}, 1), pullNow: make(chan struct{}, 1),
 	}
+	trashID, err := trashIDFor(state)
+	if err != nil {
+		cancel()
+		return nil, nil, "", err
+	}
 	d.engine = engine.New(engine.Config{
-		Fs: remoteFs, Local: f, Store: store, ReadOnly: v.Opt.ReadOnly, KeepDeleted: keeps,
+		Fs: remoteFs, Local: f, Store: store, ReadOnly: v.Opt.ReadOnly, KeepDeleted: keeps, TrashID: trashID,
 		Encoding: encoder.OS, Settle: settle, ConfirmAfter: confirmAfter, Device: host, Notify: cfg.Notify, Logf: cfg.Logf,
 	})
 	if d.conn, err = cfapi.Connect(root, d.handle); err != nil {
@@ -384,12 +402,13 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 	mu.Lock()
 	drives[strings.ToUpper(actual)] = d
 	mu.Unlock()
+	mounted = true
 
 	d.wg.Add(3)
 	go d.deleteLoop()
 	go d.pushLoop()
 	go d.pullLoop(remoteFs, time.Duration(v.Opt.DirCacheTime))
-	if keeps && opts.ExpireDays > 0 {
+	if keeps && opts.KeepDeleted && opts.ExpireDays > 0 {
 		d.wg.Add(1)
 		go d.expireLoop(opts.ExpireDays)
 	}
@@ -427,6 +446,7 @@ func mount(v *vfs.VFS, mountPoint string, _ *mountlib.Options) (<-chan error, fu
 				removeFromExplorer(root)
 			}
 			_ = store.Save()
+			free()
 			done <- nil
 		})
 		return nil

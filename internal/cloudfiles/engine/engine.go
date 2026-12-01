@@ -17,7 +17,6 @@ import (
 	"github.com/rclone/rclone/fs/accounting"
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/rclone/rclone/lib/encoder"
-	"github.com/rclone/rclone/lib/random"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -57,6 +56,9 @@ type Config struct {
 	// KeepDeleted moves deleted files into a folder on the server instead
 	// of destroying them. Only set it where CanKeepDeleted says yes.
 	KeepDeleted bool
+	// TrashID marks the trash folders of this drive on this computer, which
+	// are the only ones it expires. Six letters and digits.
+	TrashID string
 	// Encoding makes remote names legal in the local folder.
 	Encoding encoder.MultiEncoder
 	// Settle is how long a file must be left alone before it is uploaded.
@@ -158,12 +160,15 @@ func New(c Config) *Engine {
 	if c.Now == nil {
 		c.Now = time.Now
 	}
+	if !ValidTrashID(c.TrashID) {
+		c.TrashID = NewTrashID()
+	}
 	if c.Device == "" {
 		c.Device = "this computer"
 	}
 	return &Engine{c: c, mu: make(chan struct{}, 1), claims: newClaims(), missing: map[string]miss{},
 		failed: map[string]string{}, skipped: map[string]bool{}, rejected: map[string]rejection{}, aside: map[string]abandoned{}, deleting: map[string]deletion{},
-		trashID: random.String(6), tried: map[string]attempt{}}
+		trashID: c.TrashID, tried: map[string]attempt{}}
 }
 
 // ---- names ----
@@ -1083,7 +1088,7 @@ func (e *Engine) deleteNow(ctx context.Context, rel string, isDir bool, version 
 		return ErrRemoteChanged
 	}
 	if e.c.KeepDeleted {
-		err = e.keep(ctx, r.obj)
+		err = e.keep(ctx, r.obj, r.obj.Remote())
 	} else {
 		err = operations.DeleteFile(ctx, r.obj)
 	}
@@ -1237,7 +1242,12 @@ func (e *Engine) Rename(ctx context.Context, from, to string, isDir bool) (err e
 	if caseOnly {
 		moved, err = e.renameCase(ctx, src.obj, e.remotePath(to))
 	} else {
-		moved, err = e.replace(ctx, src.obj, e.remotePath(to), old)
+		var discard func(context.Context, fs.Object, string) error
+		if e.c.KeepDeleted {
+			// Replacing a file deletes it, as far as its owner knows.
+			discard = e.keep
+		}
+		moved, err = e.replace(ctx, src.obj, e.remotePath(to), old, discard)
 	}
 	if err != nil {
 		return err

@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -247,7 +248,7 @@ func TestOnlyDeletedFilesCanBeRestored(t *testing.T) {
 			t.Errorf("restored %q", id)
 		}
 	}
-	if n, err := r.e.EmptyTrash(ctx, 0); n != 0 || err != nil {
+	if n, err := r.e.EmptyTrash(ctx); n != 0 || err != nil {
 		t.Fatalf("emptied %d, %v", n, err)
 	}
 	if got := len(r.server()); got != 3 {
@@ -255,7 +256,7 @@ func TestOnlyDeletedFilesCanBeRestored(t *testing.T) {
 	}
 }
 
-func TestEmptyingRemovesOnlyWhatIsOldEnough(t *testing.T) {
+func TestExpiryAndEmptyingRemoveOnlyWhatTheyShould(t *testing.T) {
 	now := time.Date(2031, 5, 4, 13, 7, 0, 0, time.UTC)
 	r := newRig(t, keeping, func(c *engine.Config) { c.Now = func() time.Time { return now } })
 	r.put("old.txt", "old")
@@ -263,6 +264,8 @@ func TestEmptyingRemovesOnlyWhatIsOldEnough(t *testing.T) {
 	r.put("new.txt", "new")
 	r.put("keep.txt", "k")
 	r.put(".enterspace/manifests/m", "record")
+	// Another computer deleted this long ago and keeps it as it likes.
+	r.put(".enterspace/trash/2001-01-01_zzzzzz/theirs.txt", "theirs")
 	r.open("")
 	r.remove("old.txt", false)
 	now = now.AddDate(0, 0, 10)
@@ -271,14 +274,21 @@ func TestEmptyingRemovesOnlyWhatIsOldEnough(t *testing.T) {
 	r.remove("new.txt", false)
 	live := map[string]string{"keep.txt": "k", ".enterspace/manifests/m": "record"}
 
-	if n, err := r.e.EmptyTrash(ctx, -1); n != 0 || err != nil {
-		t.Fatalf("never: %d %v", n, err)
+	for _, never := range []int{-1, 0} {
+		if n, err := r.e.Expire(ctx, never); n != 0 || err != nil {
+			t.Fatalf("expiry set to %d: %d %v", never, n, err)
+		}
 	}
-	if n, err := r.e.EmptyTrash(ctx, 30); n != 1 || err != nil {
+	if n, err := r.e.Expire(ctx, 30); n != 1 || err != nil {
 		t.Fatalf("over 30 days: %d %v", n, err)
 	}
-	r.wantSplit(live, "edge.txt = edge", "new.txt = new")
-	if n, err := r.e.EmptyTrash(ctx, 0); n != 2 || err != nil {
+	r.wantSplit(live, "edge.txt = edge", "new.txt = new", "theirs.txt = theirs")
+	now = now.AddDate(2, 0, 0) // long past, or a clock set wrong
+	if n, err := r.e.Expire(ctx, 1); n != 2 || err != nil {
+		t.Fatalf("this computer's: %d %v", n, err)
+	}
+	r.wantSplit(live, "theirs.txt = theirs")
+	if n, err := r.e.EmptyTrash(ctx); n != 1 || err != nil {
 		t.Fatalf("all: %d %v", n, err)
 	}
 	r.wantSplit(live)
@@ -287,7 +297,7 @@ func TestEmptyingRemovesOnlyWhatIsOldEnough(t *testing.T) {
 func TestAReadOnlyDriveLeavesDeletedFilesAlone(t *testing.T) {
 	r := newRig(t, keeping, func(c *engine.Config) { c.ReadOnly = true })
 	r.put(".enterspace/trash/2000-01-01_abcdef/a.txt", "a")
-	if _, err := r.e.EmptyTrash(ctx, 0); !errors.Is(err, engine.ErrReadOnly) {
+	if _, err := r.e.EmptyTrash(ctx); !errors.Is(err, engine.ErrReadOnly) {
 		t.Fatalf("empty: %v", err)
 	}
 	if _, err := r.e.Restore(ctx, ".enterspace/trash/2000-01-01_abcdef/a.txt"); !errors.Is(err, engine.ErrReadOnly) {
@@ -331,4 +341,102 @@ func TestRetryingAHalfDoneMoveMakesOneCopy(t *testing.T) {
 		t.Fatalf("tried %d times", tries)
 	}
 	r.wantSplit(map[string]string{"a.txt": "precious"}, "a.txt = precious")
+}
+
+// A move given up on must not leave its old date to a later, successful one.
+func TestALaterDeleteIsFiledUnderItsOwnDay(t *testing.T) {
+	now := time.Date(2031, 5, 4, 13, 7, 0, 0, time.UTC)
+	fail := true
+	r := newRig(t, keeping, func(c *engine.Config) {
+		real := c.Fs
+		ft := *real.Features()
+		move := ft.Move
+		ft.Move = func(ctx context.Context, o fs.Object, remote string) (fs.Object, error) {
+			if fail {
+				return nil, errors.New("not now")
+			}
+			return move(ctx, o, remote)
+		}
+		c.Fs = &broken{Fs: real, features: &ft}
+		c.Now = func() time.Time { return now }
+	})
+	r.put("a.txt", "a")
+	r.open("")
+	r.ask("a.txt", false)
+	delete(r.local.nodes, "a.txt")
+	r.e.CommitDeletes(ctx, 0)
+	now = now.Add(time.Hour)
+	if len(r.e.CommitDeletes(ctx, 0)) != 1 {
+		t.Fatal("not given up")
+	}
+	now, fail = now.AddDate(0, 0, 45), false
+	r.pull()
+	r.remove("a.txt", false)
+	if n, err := r.e.Expire(ctx, 30); n != 0 || err != nil {
+		t.Fatalf("expired at once: %d %v", n, err)
+	}
+	r.wantSplit(map[string]string{}, "a.txt = a")
+}
+
+func TestAFileReplacedByARenameIsKept(t *testing.T) {
+	r := newRig(t, keeping)
+	r.put("a.txt", "the new one")
+	r.put("d/b.txt", "replaced")
+	r.open("")
+	r.open("d")
+	if err := r.e.Rename(ctx, "a.txt", "d/b.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	r.wantSplit(map[string]string{"d/b.txt": "the new one"}, "d/b.txt = replaced")
+	if got := r.deletedFiles(); len(got) != 1 || got[0].Path != "d/b.txt" {
+		t.Fatalf("listed %+v", got)
+	}
+}
+
+// slowPut holds the first upload until it is let go.
+type slowPut struct {
+	fs.Fs
+	started, finish chan struct{}
+}
+
+func (s *slowPut) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
+	close(s.started)
+	<-s.finish
+	return s.Fs.Put(ctx, in, src, options...)
+}
+
+// An upload that found the name free is still sending when the old file is
+// asked for. Restoring there would let the upload replace what was restored.
+func TestRestoringWaitsForAnUploadToTheSameName(t *testing.T) {
+	slow := &slowPut{started: make(chan struct{}), finish: make(chan struct{})}
+	r := newRig(t, keeping, func(c *engine.Config) { slow.Fs, c.Fs = c.Fs, slow })
+	r.put("a.txt", "old")
+	r.open("")
+	r.remove("a.txt", false)
+	id := r.deletedFiles()[0].ID
+	// A new file under the name, spelled differently.
+	r.local.write("A.txt", "new local file")
+	pushed := make(chan struct{})
+	go func() { defer close(pushed); r.push() }()
+	<-slow.started
+	restored := make(chan string, 1)
+	go func() {
+		to, err := r.e.Restore(ctx, id)
+		if err != nil {
+			to = err.Error()
+		}
+		restored <- to
+	}()
+	select {
+	case to := <-restored:
+		t.Fatalf("restored (%s) while the name was being uploaded to", to)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(slow.finish)
+	<-pushed
+	to := <-restored
+	if !regexp.MustCompile(`^a \(restored \w{4}\)\.txt$`).MatchString(to) {
+		t.Fatalf("restored as %q", to)
+	}
+	r.wantSplit(map[string]string{"A.txt": "new local file", to: "old"})
 }

@@ -23,7 +23,11 @@ func newClaims() *claims {
 	return &claims{held: map[string]int{}, free: make(chan struct{}), pending: map[string]time.Time{}, saving: map[string]time.Time{}}
 }
 
-func overlap(a, b string) bool { return under(a, b) || under(b, a) }
+// Names are compared as Windows compares them.
+func overlap(a, b string) bool {
+	a, b = fold(a), fold(b)
+	return under(a, b) || under(b, a)
+}
 
 func (c *claims) conflicts(rel string) bool {
 	for h := range c.held {
