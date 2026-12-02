@@ -319,10 +319,21 @@ func (e *Engine) retain(ctx context.Context, r *Run, live map[string]bool) {
 
 // ---- local manifest cache ----
 
-func (e *Engine) cacheDir(id string) string { return filepath.Join(e.CacheDir, strings.ToUpper(id)) }
+// safeName reports whether s is a single plain path element: ids and manifest names come from
+// the destination's listing, so they must never walk out of the cache directory.
+func safeName(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\`) && !strings.ContainsRune(s, 0)
+}
+
+func (e *Engine) cacheDir(id string) string {
+	if !safeName(id) {
+		id = "invalid"
+	}
+	return filepath.Join(e.CacheDir, strings.ToUpper(id))
+}
 
 func (e *Engine) cachePut(id, name string, data []byte) {
-	if e.CacheDir == "" {
+	if e.CacheDir == "" || !safeName(name) {
 		return
 	}
 	d := e.cacheDir(id)

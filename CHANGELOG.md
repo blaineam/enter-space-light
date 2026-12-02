@@ -4,6 +4,8 @@ All notable changes to Enter Space Light. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- Fixed: the backup's local manifest cache now refuses backup ids and file names that are not a single plain name, so a bad listing from the destination cannot make it write outside its cache folder.
+
 ## [0.2.1] - 2026-11-27
 
 - Fixed (Linux): Enter Space Light could freeze for good if a sync or backup used one of its own drive folders as the source or destination. Once frozen, it couldn't be closed, not even with `kill -9`. This could happen in every earlier version. It comes from how Go and the FUSE library work together, so the Linux build now uses a small patched copy of `bazil.org/fuse` (see `third_party/bazil-fuse/ENTER-SPACE-LIGHT.md`).
