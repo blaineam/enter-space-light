@@ -4,6 +4,11 @@ All notable changes to Enter Space Light. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-02
+
+- Security hardening: the backup cache now rejects any backup or file name that is not a single plain name, so a crafted name in a backup can't point outside the cache folder.
+- Updated the Android build tools (Gradle, Android Gradle Plugin, Kotlin) and the Go dependencies. The apps work the same as in 0.2.1.
+
 - Fixed: the backup's local manifest cache now refuses backup ids and file names that are not a single plain name, so a bad listing from the destination cannot make it write outside its cache folder.
 - Android build tooling: Gradle 9.9.3, Android Gradle Plugin 9.5.3 (built-in Kotlin) and Kotlin 2.4.21. No change to the app.
 
