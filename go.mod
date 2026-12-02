@@ -9,7 +9,7 @@ require (
 	github.com/rclone/rclone v1.76.0
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.50.0
 )
 
 require (
