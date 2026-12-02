@@ -322,11 +322,11 @@ func (e *Engine) retain(ctx context.Context, r *Run, live map[string]bool) {
 // safeName reports whether s is a single plain path element: ids and manifest names come from
 // the destination's listing, so they must never walk out of the cache directory.
 func safeName(s string) bool {
-	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\`) && !strings.ContainsRune(s, 0)
+	return s != "" && !strings.Contains(s, "..") && !strings.ContainsAny(s, `/\`) && !strings.ContainsRune(s, 0)
 }
 
 func (e *Engine) cacheDir(id string) string {
-	if !safeName(id) {
+	if !safeName(id) || strings.Contains(id, "..") || strings.ContainsAny(id, `/\`) {
 		id = "invalid"
 	}
 	return filepath.Join(e.CacheDir, strings.ToUpper(id))
@@ -334,6 +334,9 @@ func (e *Engine) cacheDir(id string) string {
 
 func (e *Engine) cachePut(id, name string, data []byte) {
 	if e.CacheDir == "" || !safeName(name) {
+		return
+	}
+	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
 		return
 	}
 	d := e.cacheDir(id)
@@ -347,10 +350,11 @@ func (e *Engine) cached(id string) map[string][]byte {
 	if e.CacheDir == "" {
 		return out
 	}
-	ents, _ := os.ReadDir(e.cacheDir(id))
+	dir := e.cacheDir(id)
+	ents, _ := os.ReadDir(dir)
 	for _, en := range ents {
-		if strings.HasSuffix(en.Name(), ManifestExt) {
-			if b, err := os.ReadFile(filepath.Join(e.cacheDir(id), en.Name())); err == nil {
+		if strings.HasSuffix(en.Name(), ManifestExt) && safeName(en.Name()) {
+			if b, err := os.ReadFile(filepath.Join(dir, en.Name())); err == nil {
 				out[en.Name()] = b
 			}
 		}
