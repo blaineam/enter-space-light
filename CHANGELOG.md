@@ -4,6 +4,9 @@ All notable changes to Enter Space Light. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+- Security hardening: restoring a backup now refuses any file whose recorded path is absolute or contains `..`, so a tampered backup listing on the destination cannot write outside the restore folder.
+- Security hardening: the local control page accepts cross-origin hints only from its own port, drive names `.` and `..` are rejected, and GitHub Actions are pinned to commit hashes.
+
 ## [0.2.2] - 2026-12-02
 
 - Security hardening: the backup cache now rejects any backup or file name that is not a single plain name, so a crafted name in a backup can't point outside the cache folder.
