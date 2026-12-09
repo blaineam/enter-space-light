@@ -26,6 +26,8 @@ jobs:
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - name: UI script parses
         run: node --check internal/ui/web/app.js
+      - name: Third-party notices are current
+        run: python3 scripts/gen-notices.py --check
       - name: rclone command list is current
         run: ./scripts/gen-rclonecli.sh && git diff --exit-code internal/rclonecli
       - name: Unit tests (race)
