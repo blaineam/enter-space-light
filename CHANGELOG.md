@@ -4,6 +4,9 @@ All notable changes to Enter Space Light. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-09
+
+- New: **Open source licenses**, with the full license text of every library Enter Space Light uses, in the app and in every download (Windows, Linux and Android). The list is generated from the dependency files and checked on every build.
 - Security hardening: restoring a backup now refuses any file whose recorded path is absolute or contains `..`, so a tampered backup listing on the destination cannot write outside the restore folder.
 - Security hardening: the local control page accepts cross-origin hints only from its own port, drive names `.` and `..` are rejected, and GitHub Actions are pinned to commit hashes.
 
