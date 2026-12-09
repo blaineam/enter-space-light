@@ -24,9 +24,9 @@ licenses.
 
 WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
 https://github.com/winfsp/winfsp
-  Windows drives use WinFsp, under the FLOSS exception to its GPLv3
-  license. The Windows installer includes the unmodified official WinFsp
-  installer.
+  The optional "Streaming, with WinFsp" Windows drive type uses WinFsp,
+  under the FLOSS exception to its GPLv3 license. WinFsp is not included;
+  users install it themselves. The default Windows drives don't use it.
 
 rclone - Copyright (C) 2012 by Nick Craig-Wood and the rclone authors
 https://rclone.org - MIT License

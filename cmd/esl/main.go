@@ -19,6 +19,7 @@ import (
 	"github.com/blaineam/enter-space-light/internal/client"
 	"github.com/blaineam/enter-space-light/internal/daemon"
 	"github.com/blaineam/enter-space-light/internal/desktop"
+	"github.com/blaineam/enter-space-light/internal/lock"
 	"github.com/blaineam/enter-space-light/internal/paths"
 	"github.com/blaineam/enter-space-light/internal/rclonecli"
 	"github.com/blaineam/enter-space-light/internal/version"
@@ -39,6 +40,8 @@ Usage:
   esl autostart on|off [--headless]
                            start at sign-in (--headless: systemd user service, no tray)
   esl quit                 disconnect drives and exit
+  esl remove-drive-folders (Windows, after quit) take away the built-in drives'
+                           folders, keeping files that were never uploaded
   esl rclone <args…>       run any rclone command with the same rclone.conf
                            (e.g. "esl rclone config" to add or edit remotes)
   esl version
@@ -73,6 +76,8 @@ func main() {
 		os.Exit(cmdAutostart(args[1:]))
 	case "quit":
 		os.Exit(cmdQuit())
+	case "remove-drive-folders":
+		os.Exit(cmdRemoveDriveFolders())
 	case "version", "--version", "-V":
 		fmt.Printf("esl %s\n", version.Version)
 	case "help", "-h", "--help":
@@ -139,6 +144,28 @@ func cmdOpen() int {
 	}
 	_ = cmd.Process.Release()
 	fmt.Println("Starting Enter Space Light…")
+	return 0
+}
+
+// cmdRemoveDriveFolders is what the uninstaller runs: placeholders are
+// useless without the app, but files that never reached the server stay.
+func cmdRemoveDriveFolders() int {
+	lk, err := lock.Acquire(paths.LockFile())
+	if err != nil {
+		return fail(fmt.Errorf("quit Enter Space Light first: %w", err))
+	}
+	defer lk.Release()
+	kept, err := daemon.RemoveDriveFolders()
+	for _, k := range kept {
+		fmt.Println("kept (never uploaded):", k)
+	}
+	if len(kept) > 0 {
+		// The uninstaller runs this hidden: the list must still be seen.
+		tellKept(kept)
+	}
+	if err != nil {
+		return fail(err)
+	}
 	return 0
 }
 

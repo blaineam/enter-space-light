@@ -8,7 +8,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 The Windows programs (`esl.exe`, `EnterSpaceLight.exe`) and the Windows installers, for x64 and Arm. They are built from this repository's source by [GitHub Actions](../.github/workflows/release.yml) on GitHub-hosted runners. Binaries built anywhere else are never signed.
 
-The installer includes the official [WinFsp](https://github.com/winfsp/winfsp) installer, unmodified and as released by the WinFsp project. We don't sign it.
+The installer contains no third-party binaries. The optional [WinFsp](https://github.com/winfsp/winfsp) driver is not included.
 
 ## Team roles
 
