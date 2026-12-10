@@ -122,6 +122,7 @@ class MainActivity : Activity() {
         worker.execute { Mobile.changed() }
     }
 
+    @SuppressLint("GestureBackNavigation") // Android 13+ goes through the dispatcher registered in onCreate
     @Deprecated("Android 12 and earlier; later versions use the dispatcher above")
     override fun onBackPressed() {
         if (Build.VERSION.SDK_INT < 33) back() else super.onBackPressed()
