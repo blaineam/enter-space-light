@@ -196,3 +196,9 @@ body.os-android button { min-height: 40px; }
 body.os-android input, body.os-android select { font-size: 16px; min-height: 42px; }
 body.os-android input[type=checkbox], body.os-android input[type=radio] { min-height: 0; width: 20px; height: 20px; flex: 0 0 auto; }
 .empty .row { justify-content: center; margin-top: 12px; }
+
+/* Deleted files */
+.deleted { max-height: 45vh; overflow-y: auto; }
+.delrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
+.delrow > div { min-width: 0; }
+.delpath { overflow-wrap: anywhere; }

@@ -36,11 +36,56 @@ type Mount struct {
 	// MountPoint: "" = automatic (next free drive letter on Windows,
 	// <mountRoot>/<Name> on Linux). "X:" or a folder path otherwise.
 	MountPoint string `json:"mountPoint"`
-	AutoMount  bool   `json:"autoMount"`
-	ReadOnly   bool   `json:"readOnly"`
+	// Driver picks how a Windows drive is made: DriverBuiltIn or
+	// DriverWinFsp. Other systems ignore it.
+	Driver string `json:"driver,omitempty"`
+	// PermanentDelete turns off keeping deleted files on the server
+	// (built-in Windows drive only).
+	PermanentDelete bool `json:"permanentDelete,omitempty"`
+	// DeletedDays is how long they are kept: 0 means DefaultDeletedDays,
+	// KeepForever until the user empties them.
+	DeletedDays int  `json:"deletedDays,omitempty"`
+	AutoMount   bool `json:"autoMount"`
+	ReadOnly    bool `json:"readOnly"`
 	// Options are raw rclone option overrides by CLI name without "--"
 	// (e.g. "vfs_cache_mode": "writes"). They win over automatic tuning.
 	Options map[string]string `json:"options,omitempty"`
+}
+
+// How long deleted files are kept.
+const (
+	DefaultDeletedDays = 30
+	KeepForever        = -1
+)
+
+// ExpireDays is the age at which deleted files are removed, or 0 for never.
+func (m Mount) ExpireDays() int {
+	switch {
+	case m.DeletedDays == 0:
+		return DefaultDeletedDays
+	case m.DeletedDays < 0:
+		return 0
+	}
+	return m.DeletedDays
+}
+
+// Windows drive types.
+const (
+	// DriverBuiltIn uses Windows' Cloud Files API: nothing to install.
+	DriverBuiltIn = ""
+	// DriverWinFsp streams through the WinFsp driver, which the user
+	// installs separately.
+	DriverWinFsp = "winfsp"
+)
+
+// UsesWinFsp reports whether any drive needs WinFsp.
+func (s *Settings) UsesWinFsp() bool {
+	for _, m := range s.Mounts {
+		if m.Driver == DriverWinFsp {
+			return true
+		}
+	}
+	return false
 }
 
 // JobKind is the rclone operation a sync job runs.
@@ -181,6 +226,12 @@ func (s *Settings) Validate() error {
 				return fmt.Errorf("mounts %q and %q use the same mount point %s", other, m.Name, m.MountPoint)
 			}
 			points[key] = m.Name
+		}
+		if m.Driver != DriverBuiltIn && m.Driver != DriverWinFsp {
+			return fmt.Errorf("mount %q: unknown drive type %q", m.Name, m.Driver)
+		}
+		if m.DeletedDays < KeepForever || m.DeletedDays > 3650 {
+			return fmt.Errorf("mount %q: deleted files can be kept for 1 to 3650 days, or forever", m.Name)
 		}
 		if err := checkOptions(m.Options); err != nil {
 			return fmt.Errorf("mount %q: %w", m.Name, err)

@@ -190,6 +190,18 @@ func (r *Runner) execute(ctx context.Context, j settings.Job, run *running, volu
 	pairKey := tune.Expand(j.Source, volumeRoot) + "|" + tune.Expand(j.Dest, volumeRoot)
 	group := "esl/" + j.ID
 
+	places := []string{tune.Expand(j.Dest, volumeRoot)}
+	if j.Kind == settings.KindBisync || j.Kind == settings.KindMove {
+		places = append(places, tune.Expand(j.Source, volumeRoot))
+	}
+	for _, p := range places {
+		if err := guardTrash(ctx, j, p); err != nil {
+			res.Error = err.Error()
+			res.Finished = r.c.Now()
+			return res
+		}
+	}
+
 	// Backups: version folder, filters and the delete guard come first, and
 	// every way out of this function records the run.
 	var brun *backup.Run

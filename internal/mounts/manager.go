@@ -195,6 +195,13 @@ func (mg *Manager) Reconcile(ctx context.Context) {
 	for id, e := range mg.entries {
 		m, exists := known[id]
 		if !exists {
+			// Not while it is still connecting: removing a drive clears
+			// its folder, which must not be live. It is disconnected as
+			// soon as it is up.
+			if e.Status == StatusMounting {
+				e.Want = false
+				continue
+			}
 			todo = append(todo, action{"forget", settings.Mount{ID: id}, e})
 			continue
 		}
@@ -276,10 +283,11 @@ func (mg *Manager) Reconcile(ctx context.Context) {
 func mountKey(m settings.Mount) string {
 	// Fields that need a remount when they change. Name/AutoMount don't.
 	b, _ := json.Marshal(struct {
-		R, P string
-		RO   bool
-		O    map[string]string
-	}{m.Remote, m.MountPoint, m.ReadOnly, m.Options})
+		R, P, D string
+		RO, PD  bool
+		DD      int
+		O       map[string]string
+	}{m.Remote, m.MountPoint, m.Driver, m.ReadOnly, m.PermanentDelete, m.DeletedDays, m.Options})
 	return string(b)
 }
 
@@ -339,6 +347,12 @@ func (mg *Manager) doMount(ctx context.Context, m settings.Mount, e *entry) {
 	in := rcl.Params{"fs": m.Remote, "mountPoint": mp}
 	for k, v := range p {
 		in[k] = v
+	}
+	// Some systems have more than one way to make a drive.
+	if t, ok := mg.c.Platform.(interface{ MountType(settings.Mount) string }); ok {
+		if kind := t.MountType(m); kind != "" {
+			in["mountType"] = kind
+		}
 	}
 	out, err := mg.c.RC.Call(context.Background(), "mount/mount", in)
 	if err != nil {

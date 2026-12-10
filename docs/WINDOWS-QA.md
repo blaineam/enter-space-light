@@ -1,6 +1,6 @@
 # Windows real-machine test
 
-CI already mounts a real WinFsp drive and runs backup, Time Portal and the
+CI already connects both kinds of drive and runs backup, Time Portal and the
 delete guard on a Windows Server runner. This checklist covers what CI can't:
 the installer, Explorer, the tray, sign-in, notifications, USB drives and
 sleep, on a real Windows 10 or 11 PC.
@@ -11,8 +11,12 @@ results."
 
 ## Rules for the tester (human or AI)
 
-- Test the **published installer** from the latest GitHub release, not a local
-  build.
+- Test the **published installer** from the latest GitHub release, unless the
+  person gave you a test build. A test build is the portable zip: skip
+  sections 1 and 7, and run `esl.exe quit` first if the app is already
+  installed. **It shares settings with the installed app**, and Windows drives
+  there switch to the built-in type, so ask before running it on a PC that has
+  real drives set up (or set `ESL_HOME=C:\esl-test\home` to keep it separate).
 - Use only throwaway data in `C:\esl-test`. Never back up, sync or mirror a
   real folder, and never run a mirror whose destination holds real files.
 - If `%APPDATA%\rclone\rclone.conf` already exists, copy it to
@@ -31,7 +35,8 @@ Logs: `%LOCALAPPDATA%\EnterSpaceLight\logs\esl.log`. The command line is
 ## 0. Machine
 
 Record the Windows edition and build (`winver`), the CPU architecture, and
-whether WinFsp or rclone were already installed.
+whether WinFsp, OneDrive or rclone were already installed, and which antivirus
+is active.
 
 ## 1. Install
 
@@ -39,8 +44,7 @@ whether WinFsp or rclone were already installed.
    from the latest release. Check the hash with `Get-FileHash`.
 2. Run the installer. SmartScreen will warn, because the build isn't
    code-signed yet. Note the wording, then **More info → Run anyway**.
-3. The app should install without administrator rights. If WinFsp is
-   missing, only the WinFsp step should ask for permission.
+3. The app should install without any administrator prompt.
 4. The window opens (an Edge app window, no tabs or address bar), a tray icon
    appears, and **no console window** appears or flashes.
 
@@ -50,8 +54,9 @@ whether WinFsp or rclone were already installed.
 2. In the app: Remotes → Add remote → "alias", name `esltest`, remote
    `C:\esl-test\remote`.
 3. Add a drive for `esltest:` with automatic letter and auto-connect.
-4. Check: a new drive letter under **Network locations** in Explorer, labelled
-   with the drive name, with plausible free space.
+4. Check: a new drive letter in **This PC** that opens in Explorer. Record how
+   it is labelled and whether a **Status** column with cloud icons appears
+   (this has not been seen on any real PC).
 5. In Explorer: open `hello.txt` in Notepad, edit and save; create a folder;
    rename and delete files; drag a 500 MB file in (make one with
    `fsutil file createnew`). After about 10 seconds the same changes must
@@ -66,6 +71,48 @@ whether WinFsp or rclone were already installed.
 11. With a **disconnected mapped network drive** present (red X in Explorer,
     ideally on Z:), an automatic-letter drive must connect on another letter.
     Choosing the disconnected drive's letter must give a clear error.
+
+## 2b. The built-in drive type
+
+These are what CI can't see. Treat any lost, duplicated or reappearing file as
+the most serious kind of failure.
+
+1. Do this with a drive-letter drive and again with a folder drive. For the
+   folder drive, check it appears in Explorer's sidebar.
+2. Opening a folder downloads nothing. Opening a file downloads it. In the
+   drive’s **sidebar entry** (not the letter), files show cloud status and
+   right-click offers **Free up space** and **Always keep on this device**;
+   both work. A drive letter shows the drive’s name.
+3. Save over a file from **Word** (or LibreOffice), Notepad, VS Code and an
+   image editor. The server must end with exactly the new version, with no
+   `conflict` copies and no leftover temporary files.
+4. In Explorer, delete a downloaded file with the **Delete** key, then one that
+   was never downloaded. Record whether each goes to the Recycle Bin, is
+   deleted, or is refused, and what the server has afterwards. Then
+   **Shift+Delete** a never-downloaded file and a folder with subfolders.
+   Every one of these must be listed in the app’s **Deleted files** and come
+   back with **Restore**. Do it under the letter and in the sidebar entry.
+   Then set **Keep deleted files** to **Don’t keep them**: the cloud commands
+   must disappear and no file may be lost.
+5. Cut and paste (move) a file, and a folder, out of the drive to `C:\esl-test`,
+   once with content downloaded and once not. Nothing may be lost on either
+   side.
+6. Change the same file in the drive and under `C:\esl-test\remote` within a
+   few seconds: both versions must survive.
+7. Copy a 2 GB file in, and while it uploads: browse other folders, delete
+   another file, and rename another. Nothing may freeze.
+8. Quit the app, then try to open a downloaded file and one never downloaded.
+   Delete a downloaded file while the app is not running, then start it: record
+   what happens (the file should come back).
+9. Play a large video that was never downloaded: record how long until it
+   starts, and whether Defender’s real-time protection is on (with it on, a
+   test VM waited for the whole file).
+10. Let antivirus and Windows Search run for ten minutes with the drive
+    connected: never-opened files must stay online-only.
+11. Remove a drive while it has a file that couldn't upload (make the remote
+    folder read-only first): that file must remain on the PC.
+12. Repeat step 5 of section 2 once with the drive type set to **Streaming,
+    with WinFsp** (install WinFsp first; ask before the permission prompt).
 
 ## 3. Resilience
 
@@ -123,8 +170,8 @@ whether WinFsp or rclone were already installed.
 
 ## 7. Uninstall and clean up
 
-1. Uninstall from Windows Settings. The app quits, drives disconnect, and the
-   Run entry is gone. WinFsp stays installed.
+1. Uninstall from Windows Settings. The app quits, drives disconnect, their
+   folders and sidebar entries go, and the Run entry is gone.
 2. Remove the test remotes (or restore `rclone.conf.before-esl-test`) and
    `C:\esl-test`.
 

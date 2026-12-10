@@ -23,6 +23,7 @@ import (
 
 	"github.com/blaineam/enter-space-light/internal/android"
 	"github.com/blaineam/enter-space-light/internal/backup"
+	"github.com/blaineam/enter-space-light/internal/cloudfiles"
 	"github.com/blaineam/enter-space-light/internal/desktop"
 	"github.com/blaineam/enter-space-light/internal/jobs"
 	"github.com/blaineam/enter-space-light/internal/lock"
@@ -111,6 +112,26 @@ func openSettings() (*settings.Store, string, error) {
 	return st, fmt.Sprintf("Your settings file could not be read (%v). It was moved to %s and Enter Space Light started fresh.", err, aside), nil
 }
 
+func cloudConfig(logf func(string, ...any), changed func()) cloudfiles.Config {
+	return cloudfiles.Config{
+		StateDir: filepath.Join(paths.StateDir(), "drives"),
+		RootDir:  filepath.Join(paths.StateDir(), "drive-files"),
+		Version:  version.Version,
+		// A sandbox leaves Explorer alone unless a test asks for it.
+		Explorer: !paths.Sandboxed() || os.Getenv("ESL_E2E_SHELL") == "1",
+		Logf:     logf,
+		Notify:   desktop.Notify,
+		Changed:  changed,
+	}
+}
+
+// RemoveDriveFolders takes away every built-in Windows drive's folder. Only
+// call it while holding the daemon's lock.
+func RemoveDriveFolders() (kept []string, err error) {
+	cloudfiles.Register(cloudConfig(func(string, ...any) {}, nil))
+	return cloudfiles.RemoveAll()
+}
+
 // Run starts the daemon and blocks until it is told to quit.
 func Run(o Options) error {
 	d, err := Start(o)
@@ -189,6 +210,8 @@ func Start(o Options) (_ *Daemon, err error) {
 	if notice != "" {
 		logf("%s", notice)
 	}
+
+	cloudfiles.Register(cloudConfig(logf, d.hub.notify))
 
 	d.mounts = mounts.New(mounts.Config{
 		RC: d.rc, Store: store, Platform: mounts.OSPlatform{}, GOOS: runtime.GOOS,
@@ -406,11 +429,12 @@ func (d *Daemon) trayModel() tray.Model {
 		}
 	}
 	failed := d.failures.Load()
-	m.Alert = trouble > 0 || failed > 0 || m.Locked || (runtime.GOOS == "windows" && !winfsp.Installed())
+	needWinFsp := runtime.GOOS == "windows" && doc.UsesWinFsp() && !winfsp.Installed()
+	m.Alert = trouble > 0 || failed > 0 || m.Locked || needWinFsp
 	switch {
 	case m.Locked:
 		m.Status = "rclone.conf is locked — open to unlock"
-	case runtime.GOOS == "windows" && !winfsp.Installed():
+	case needWinFsp:
 		m.Status = "WinFsp needed — open to install"
 	case trouble > 0:
 		m.Status = fmt.Sprintf("%d drive(s) need attention", trouble)

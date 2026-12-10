@@ -37,7 +37,7 @@ export default {
     // esl_qa AVD and shuts it down afterwards.
     android: { type: 'cmd', cmd: './scripts/android-qa.sh', description: 'Android app end-to-end on an emulator, plus lint',
                tags: ['regression'] },
-    // Real WinFsp drives (Windows) and FUSE mounts (Linux), from CI.
+    // Real Windows drives (built-in and WinFsp) and FUSE mounts (Linux), from CI.
     'real-mounts': { type: 'cmd', cmd: './scripts/ci-real-mounts.sh',
                      description: 'GitHub Actions: real-mount e2e on Windows + Linux for HEAD' },
   },

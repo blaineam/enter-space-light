@@ -39,6 +39,10 @@ type status struct {
 			MountPoint string `json:"mountPoint"`
 			Error      string `json:"error"`
 		} `json:"state"`
+		// Sync is set for connected built-in Windows drives.
+		Sync *struct {
+			Folder string `json:"folder"`
+		} `json:"sync"`
 	} `json:"mounts"`
 	Jobs []struct {
 		ID    string `json:"id"`
@@ -464,6 +468,14 @@ func TestE2E(t *testing.T) {
 		}
 	})
 
+	if os.Getenv("ESL_E2E_APPS") == "1" {
+		t.Run("apps", func(t *testing.T) { cloudApps(t, c, home, get) })
+	}
+
+	if os.Getenv("ESL_E2E_CLOUD") == "1" {
+		t.Run("cloud", func(t *testing.T) { cloudDrives(t, c, home, get) })
+	}
+
 	if os.Getenv("ESL_E2E_MOUNT") == "1" {
 		t.Run("mount", func(t *testing.T) {
 			mp := ""
@@ -471,7 +483,7 @@ func TestE2E(t *testing.T) {
 				mp = filepath.Join(home, "mnt", "Cloud")
 			}
 			var m struct{ ID string }
-			must(t, c.Do(http.MethodPost, "/api/mounts", map[string]any{"name": "Cloud", "remote": "cloud:", "autoMount": true, "mountPoint": mp}, &m))
+			must(t, c.Do(http.MethodPost, "/api/mounts", map[string]any{"name": "Cloud", "remote": "cloud:", "autoMount": true, "mountPoint": mp, "driver": mountDriver()}, &m))
 			var where string
 			eventually(t, 60*time.Second, "the mount", func() bool {
 				for _, x := range get().Mounts {
@@ -534,7 +546,7 @@ func TestE2E(t *testing.T) {
 				mp = filepath.Join(home, "mnt", name)
 			}
 			var m struct{ ID string }
-			must(t, c.Do(http.MethodPost, "/api/mounts", map[string]any{"name": name, "remote": remote, "autoMount": true, "mountPoint": mp}, &m))
+			must(t, c.Do(http.MethodPost, "/api/mounts", map[string]any{"name": name, "remote": remote, "autoMount": true, "mountPoint": mp, "driver": mountDriver()}, &m))
 			defer func() {
 				must(t, c.Do(http.MethodDelete, "/api/mounts/"+m.ID, nil, nil))
 				time.Sleep(3 * time.Second)
@@ -586,4 +598,12 @@ func TestE2E(t *testing.T) {
 	if _, err := os.Stat(paths.APIFile()); !os.IsNotExist(err) {
 		t.Fatal("api.json left behind after quit")
 	}
+}
+
+// mountDriver: the streaming mount tests use WinFsp on Windows.
+func mountDriver() string {
+	if runtime.GOOS == "windows" {
+		return "winfsp"
+	}
+	return ""
 }
