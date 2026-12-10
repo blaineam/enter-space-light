@@ -76,6 +76,7 @@ jobs:
           if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).EnterSpaceLight) { throw "a Run key was written" }
           Remove-AppxPackage $package.PackageFullName
           "packaged checks OK"
+          exit 0 # the refused autostart call above leaves a non-zero $LASTEXITCODE
 
       - name: Bundle x64 and ARM64
         shell: pwsh
