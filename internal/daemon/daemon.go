@@ -26,6 +26,7 @@ import (
 	"github.com/blaineam/enter-space-light/internal/cloudfiles"
 	"github.com/blaineam/enter-space-light/internal/desktop"
 	"github.com/blaineam/enter-space-light/internal/jobs"
+	"github.com/blaineam/enter-space-light/internal/license"
 	"github.com/blaineam/enter-space-light/internal/lock"
 	"github.com/blaineam/enter-space-light/internal/mounts"
 	"github.com/blaineam/enter-space-light/internal/paths"
@@ -66,6 +67,7 @@ type Daemon struct {
 	portal portal
 	rc     rcl.Caller
 	hub    *hub
+	lic    *license.Manager
 
 	token   string // bearer for the CLI
 	session string // cookie for the UI window
@@ -199,6 +201,7 @@ func Start(o Options) (_ *Daemon, err error) {
 		store:   store,
 		rc:      rcl.Local{},
 		hub:     newHub(400 * time.Millisecond),
+		lic:     license.New(paths.StateDir(), licenseKeys()),
 		token:   randHex(32),
 		session: randHex(32),
 		codes:   map[string]time.Time{},

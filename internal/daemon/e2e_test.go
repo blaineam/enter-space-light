@@ -10,6 +10,8 @@ package daemon_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,12 +28,16 @@ import (
 	"github.com/blaineam/enter-space-light/internal/backup"
 	"github.com/blaineam/enter-space-light/internal/client"
 	"github.com/blaineam/enter-space-light/internal/daemon"
+	"github.com/blaineam/enter-space-light/internal/license"
 	"github.com/blaineam/enter-space-light/internal/paths"
 
 	_ "github.com/blaineam/enter-space-light/internal/rclonecli" // registers the mount implementations
 )
 
 type status struct {
+	License struct {
+		Licensed bool `json:"licensed"`
+	} `json:"license"`
 	Mounts []struct {
 		ID    string `json:"id"`
 		State struct {
@@ -106,6 +112,11 @@ func TestE2E(t *testing.T) {
 	must(t, os.MkdirAll(remoteRoot, 0o755))
 	// "My Cloud" has a space, as real remote names often do ("PCloud Syncs").
 	write(t, filepath.Join(home, "rclone.conf"), fmt.Sprintf("[cloud]\ntype = alias\nremote = %s\n\n[My Cloud]\ntype = alias\nremote = %s\n", remoteRoot, remoteRoot))
+
+	// A sandbox may trust one extra signing key, so the test can mint licenses.
+	licPub, licPriv, err := ed25519.GenerateKey(rand.Reader)
+	must(t, err)
+	t.Setenv("ESL_TEST_LICENSE_PUBKEY", license.EncodeKey(licPub))
 
 	done := make(chan error, 1)
 	go func() { done <- daemon.Run(daemon.Options{Tray: false}) }()
@@ -454,6 +465,37 @@ func TestE2E(t *testing.T) {
 			if j.ID == job.ID && (j.Health == nil || j.Health.Kind != "guardAborted") {
 				t.Fatalf("health should report the guard stop: %+v", j.Health)
 			}
+		}
+	})
+
+	t.Run("license", func(t *testing.T) {
+		var doc struct {
+			Licensed bool     `json:"licensed"`
+			Features []string `json:"features"`
+			Problem  string   `json:"problem"`
+		}
+		must(t, c.Do(http.MethodGet, "/api/license", nil, &doc))
+		if doc.Licensed || len(doc.Features) != 0 {
+			t.Fatalf("a fresh install must be unlicensed: %+v", doc)
+		}
+		if err := c.Do(http.MethodPut, "/api/license", map[string]string{"key": "ESL1.bad.bad"}, nil); err == nil {
+			t.Fatal("a bad key was accepted")
+		}
+		tok, err := license.Sign(licPriv, license.Claims{ID: "e2e-1", Features: []license.Feature{license.FeatureDoppel, license.FeatureInspector}})
+		must(t, err)
+		must(t, c.Do(http.MethodPut, "/api/license", map[string]string{"key": tok}, &doc))
+		if !doc.Licensed || len(doc.Features) != 2 {
+			t.Fatalf("activation: %+v", doc)
+		}
+		if _, err := os.Stat(filepath.Join(paths.StateDir(), "license.key")); err != nil {
+			t.Fatalf("the key was not stored: %v", err)
+		}
+		if s := get(); !s.License.Licensed {
+			t.Fatal("status does not report the license")
+		}
+		must(t, c.Do(http.MethodDelete, "/api/license", nil, &doc))
+		if doc.Licensed {
+			t.Fatal("remove left the license in force")
 		}
 	})
 

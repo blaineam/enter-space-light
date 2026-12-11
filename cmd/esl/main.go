@@ -39,6 +39,7 @@ Usage:
   esl stop <job>           stop a running sync job
   esl autostart on|off [--headless]
                            start at sign-in (--headless: systemd user service, no tray)
+  esl license [KEY|remove] show the unlocked packs, enter a license key, or remove it
   esl quit                 disconnect drives and exit
   esl remove-drive-folders (Windows, after quit) take away the built-in drives'
                            folders, keeping files that were never uploaded
@@ -74,6 +75,8 @@ func main() {
 		os.Exit(cmdJob(args[1:], "stop"))
 	case "autostart":
 		os.Exit(cmdAutostart(args[1:]))
+	case "license":
+		os.Exit(cmdLicense(args[1:]))
 	case "quit":
 		os.Exit(cmdQuit())
 	case "remove-drive-folders":

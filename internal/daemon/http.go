@@ -19,6 +19,7 @@ import (
 	"github.com/blaineam/enter-space-light/internal/cloudfiles"
 	"github.com/blaineam/enter-space-light/internal/desktop"
 	"github.com/blaineam/enter-space-light/internal/jobs"
+	"github.com/blaineam/enter-space-light/internal/license"
 	"github.com/blaineam/enter-space-light/internal/mounts"
 	"github.com/blaineam/enter-space-light/internal/paths"
 	"github.com/blaineam/enter-space-light/internal/rcl"
@@ -71,6 +72,10 @@ func (d *Daemon) routes() http.Handler {
 	api.HandleFunc("POST /api/portal/restore", d.portalRestore)
 	api.HandleFunc("GET /api/portal/restore", d.portalRestoreStatus)
 	api.HandleFunc("POST /api/portal/restore/stop", d.portalRestoreStop)
+
+	api.HandleFunc("GET /api/license", d.getLicense)
+	api.HandleFunc("PUT /api/license", d.putLicense)
+	api.HandleFunc("DELETE /api/license", d.deleteLicense)
 
 	api.HandleFunc("PUT /api/prefs", d.putPrefs)
 	api.HandleFunc("POST /api/autostart", d.setAutostart)
@@ -178,6 +183,9 @@ func (d *Daemon) loginCode(w http.ResponseWriter, _ *http.Request) {
 
 // ---- helpers ----
 
+// writeJSONBody encodes v without touching the status or headers.
+func writeJSONBody(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(v) }
+
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	enc := json.NewEncoder(w)
@@ -268,6 +276,7 @@ type Status struct {
 		Saved     bool         `json:"passwordSaved"`
 		Remotes   []remoteView `json:"remotes"`
 	} `json:"config"`
+	License license.Status   `json:"license"`
 	Prefs   settings.Prefs   `json:"prefs"`
 	Mounts  []mountView      `json:"mounts"`
 	Jobs    []jobView        `json:"jobs"`
@@ -300,6 +309,7 @@ func (d *Daemon) snapshot() Status {
 		})
 	}
 	s.Prefs = doc.Prefs
+	s.License = d.lic.Status()
 
 	ms := map[string]mounts.State{}
 	for _, st := range d.mounts.Snapshot() {

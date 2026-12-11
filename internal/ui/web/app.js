@@ -277,6 +277,8 @@ function renderSettings() {
       p.granted ? h('span', { class: 'saved' }, 'Allowed') : allowButton(p))));
   }
   $('about-version').textContent = `Version ${S.version} · rclone ${S.rclone} · ${S.os}/${S.arch}`;
+  renderLicense();
+
   const cc = $('conf-card');
   fill(cc, h('h2', {}, 'rclone.conf'), h('p', { class: 'sub' }, S.config.path),
     S.config.encrypted ? h('p', {}, S.config.passwordSaved ? 'Encrypted. The password is saved on this device, so it unlocks when the app starts.' : 'Encrypted. You will be asked for the password each time Enter Space Light starts.')
@@ -1103,4 +1105,31 @@ async function portalOther() {
   } }, 'Look for backups');
   openDialog('Open another backup', [h('p', { class: 'help' }, 'Open a backup made by another computer, or by Enter Space on a Mac, iPhone or iPad. Choose where it is stored.'),
     field('Stored on', sel), field('Folder', path, 'The backup folder (the one containing .enterspace).'), look, results], []);
+}
+
+// --- Packs (license) -------------------------------------------------------
+async function renderLicense() {
+  const card = $('license-card');
+  let L;
+  try { L = await api('GET', '/api/license'); } catch (e) { fill(card); return; }
+  const have = new Set(L.features || []);
+  const key = h('input', { placeholder: 'Paste your license key', spellcheck: 'false', autocomplete: 'off' });
+  const msg = h('span', { class: 'hint' });
+  const save = async () => {
+    msg.textContent = '';
+    try { await api('PUT', '/api/license', { key: key.value }); key.value = ''; renderLicense(); }
+    catch (e) { msg.textContent = e.message || String(e); }
+  };
+  fill(card,
+    h('h2', {}, 'Packs'),
+    h('p', {}, 'The drive, syncs and backups are free. Packs add libraries and tools, bought once, no subscription.'),
+    ...(L.catalog || []).map((c) => h('div', { class: 'permission' },
+      h('div', {}, h('b', {}, c.title), h('span', { class: 'hint' }, c.blurb)),
+      have.has(c.feature) ? h('span', { class: 'saved' }, 'Unlocked')
+        : h('a', { class: 'button', href: L.buyUrl, target: '_blank', rel: 'noopener' }, 'Get'))),
+    L.problem ? h('p', { class: 'hint' }, 'Your license key is not active: ' + L.problem + '.') : null,
+    L.licensed ? h('p', { class: 'hint' }, 'Licensed' + (L.holder ? ' to ' + L.holder : '') + '. ') : null,
+    h('div', { class: 'row' }, key, h('button', { class: 'primary', onclick: save }, 'Unlock'),
+      L.licensed || L.problem ? h('button', { class: 'danger', onclick: async () => { await api('DELETE', '/api/license'); renderLicense(); } }, 'Remove key') : null),
+    msg);
 }
