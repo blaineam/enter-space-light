@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, windows-cloudfiles]
+    branches: [main, windows-cloudfiles, windows-paid]
   pull_request:
 
 permissions:
