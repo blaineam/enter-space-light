@@ -25,10 +25,10 @@ export function normalize(features) {
 
 // Keys are signed over the exact ASCII of "ESL1.<claims>", like the Go side.
 // Field order does not matter to the verifier, which re-reads the JSON.
-export async function mint(key, { id, features, holder = '', expires = 0, issued = Math.floor(Date.now() / 1000) }) {
+export async function mint(key, { id, features, holder = '', expires = 0, issued = Math.floor(Date.now() / 1000), product = PRODUCT }) {
   const f = normalize(features);
   if (!id || !f.length) throw new Error('id and at least one known feature are required');
-  const claims = { v: 1, id, p: PRODUCT, f, iat: issued };
+  const claims = { v: 1, id, p: product, f, iat: issued };
   if (expires) claims.exp = expires;
   if (holder) claims.h = holder;
   const payload = 'ESL1.' + b64u(new TextEncoder().encode(JSON.stringify(claims)));

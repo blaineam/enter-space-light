@@ -11,6 +11,7 @@
 // KV binding: LICENSES.
 import { importSeed, mint, signRevocations, maskEmail } from './sign.mjs';
 import { providers } from './providers.mjs';
+import { handleSuite } from './suite.mjs';
 
 const json = (obj, status = 200, extra = {}) =>
   new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra } });
@@ -55,6 +56,8 @@ export async function handle(req, env) {
     if (!token) return json({ error: 'not ready yet, try again in a minute' }, 404);
     return json({ key: token });
   }
+
+  if (url.pathname.startsWith('/suite/')) return handleSuite(req, env, url, key);
 
   if (req.method === 'GET' && url.pathname === '/revocations') {
     const list = JSON.parse((await env.LICENSES.get('revoked')) || '[]');
