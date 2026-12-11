@@ -67,6 +67,9 @@ type Doppel struct {
 	TempDir string
 }
 
+// transferWorkers is how many files are downloaded at once for hashing.
+const transferWorkers = 6
+
 const (
 	defaultThreshold = 10
 	defaultMaxImage  = 40 << 20
@@ -161,31 +164,32 @@ func (d *Doppel) scan(ctx context.Context, c rcl.Caller, fsName, dir string, opt
 	for _, f := range files {
 		bySize[f.Size] = append(bySize[f.Size], f)
 	}
+	var need []*fileRec
 	for _, same := range bySize {
 		if len(same) < 2 {
 			continue
 		}
 		for _, f := range same {
-			if f.hash != "" {
-				continue
+			if f.hash == "" {
+				need = append(need, f)
 			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			d.set(func(s *DoppelState) { s.Current = f.Path })
-			out, err := c.Call(ctx, "operations/hashsumfile", rcl.Params{"fs": fsName, "remote": f.Path, "hashType": "md5", "download": true})
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				d.set(func(s *DoppelState) { s.Skipped++ })
-				continue
-			}
-			if h, _ := out["hash"].(string); h != "" {
-				f.hash = "md5:" + strings.ToLower(h)
-			}
-			d.set(func(s *DoppelState) { s.Hashed++ })
 		}
+	}
+	sort.Slice(need, func(i, j int) bool { return need[i].Path < need[j].Path })
+	if err := Each(ctx, transferWorkers, need, func(_ int, f *fileRec) {
+		out, err := c.Call(ctx, "operations/hashsumfile", rcl.Params{"fs": fsName, "remote": f.Path, "hashType": "md5", "download": true})
+		if err != nil {
+			if ctx.Err() == nil {
+				d.set(func(s *DoppelState) { s.Skipped++ })
+			}
+			return
+		}
+		if h, _ := out["hash"].(string); h != "" {
+			f.hash = "md5:" + strings.ToLower(h)
+		}
+		d.set(func(s *DoppelState) { s.Hashed++; s.Current = f.Path })
+	}); err != nil {
+		return nil, err
 	}
 
 	exact := map[string][]*fileRec{}
@@ -329,29 +333,31 @@ func (d *Doppel) lookAlikes(ctx context.Context, c rcl.Caller, fsName string, re
 		rec *fileRec
 		h   uint64
 	}
+	var hsMu sync.Mutex
 	var hs []hashed
-	for i, r := range imgs {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		d.set(func(s *DoppelState) { s.Current = r.Path; s.Hashed = i })
+	if err := Each(ctx, transferWorkers, imgs, func(i int, r *fileRec) {
 		local := filepath.Join(tmp, fmt.Sprintf("%d%s", i, strings.ToLower(path.Ext(r.Name))))
 		_, err := c.Call(ctx, "operations/copyfile", rcl.Params{"srcFs": fsName, "srcRemote": r.Path, "dstFs": tmp, "dstRemote": filepath.Base(local)})
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			if ctx.Err() == nil {
+				d.set(func(s *DoppelState) { s.Skipped++ })
 			}
-			d.set(func(s *DoppelState) { s.Skipped++ })
-			continue
+			return
 		}
 		h, herr := PerceptualHashFile(local)
 		_ = os.Remove(local)
 		if herr != nil {
 			d.set(func(s *DoppelState) { s.Skipped++ })
-			continue
+			return
 		}
+		hsMu.Lock()
 		hs = append(hs, hashed{r, h})
+		hsMu.Unlock()
+		d.set(func(s *DoppelState) { s.Hashed++; s.Current = r.Path })
+	}); err != nil {
+		return nil, err
 	}
+	sort.Slice(hs, func(i, j int) bool { return hs[i].rec.Path < hs[j].rec.Path })
 
 	// Union pictures within the threshold; a group needs 2+ distinct contents.
 	parent := make([]int, len(hs))

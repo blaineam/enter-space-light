@@ -4,6 +4,9 @@
 //   ESL_LOGIN_URL    one-time login link for the settings window
 //   ESL_LICENSE_KEY  a key that unlocks every pack (typed into Settings → Packs)
 //   ESL_MEDIA_ROOT   folder behind the remote "media", to check deletes on disk
+//                    (empty when the storage is a simulated cloud; the Go side checks)
+//   ESL_UI_DOPPEL_PATH  folder for Doppel to scan (default: the whole storage)
+//   ESL_EXPECT_VIDEO  the sample video is a real one: it must actually play
 //   ESL_UI_SHOTS     folder for screenshots (CI uploads it)
 // Needs playwright-core and a Chrome: `npm i playwright-core` (NODE_PATH works).
 // Prints "UI SMOKE OK" only when every step passed.
@@ -16,7 +19,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright-core');
 
 const { ESL_LOGIN_URL, ESL_LICENSE_KEY, ESL_MEDIA_ROOT, ESL_UI_SHOTS } = process.env;
-for (const [k, v] of Object.entries({ ESL_LOGIN_URL, ESL_LICENSE_KEY, ESL_MEDIA_ROOT, ESL_UI_SHOTS })) assert.ok(v, `${k} is required`);
+for (const [k, v] of Object.entries({ ESL_LOGIN_URL, ESL_LICENSE_KEY, ESL_UI_SHOTS })) assert.ok(v, `${k} is required`);
 mkdirSync(ESL_UI_SHOTS, { recursive: true });
 
 const browser = await chromium.launch({ channel: process.env.ESL_BROWSER_CHANNEL || 'chrome', args: ['--autoplay-policy=no-user-gesture-required'] });
@@ -90,14 +93,17 @@ await run('Space Inspector scans, drills down and deletes', async () => {
   await s.getByRole('button', { name: /^Delete 1/ }).click();
   await page.locator('#dlg').getByRole('button', { name: 'Delete', exact: true }).click();
   await s.locator('.space-row', { hasText: 'big.bin' }).waitFor({ state: 'detached' });
-  assert.ok(!existsSync(join(ESL_MEDIA_ROOT, 'Junk', 'big.bin')), 'big.bin should be gone from the storage');
-  assert.ok(existsSync(join(ESL_MEDIA_ROOT, 'Junk', 'small.bin')), 'small.bin must stay');
+  if (ESL_MEDIA_ROOT) {
+    assert.ok(!existsSync(join(ESL_MEDIA_ROOT, 'Junk', 'big.bin')), 'big.bin should be gone from the storage');
+    assert.ok(existsSync(join(ESL_MEDIA_ROOT, 'Junk', 'small.bin')), 'small.bin must stay');
+  }
 });
 
 // 5. Doppel.
 await run('Doppel finds exact and look-alike pictures and cleans up safely', async () => {
   await tab('doppel');
   const s = section('doppel');
+  if (process.env.ESL_UI_DOPPEL_PATH) await s.locator('input[placeholder^="Whole storage"]').fill(process.env.ESL_UI_DOPPEL_PATH);
   await s.getByText('Also find look-alike pictures').click();
   await s.getByRole('button', { name: 'Find duplicates' }).click();
   await s.getByText('Exact copies').first().waitFor({ timeout: 60000 });
@@ -110,8 +116,10 @@ await run('Doppel finds exact and look-alike pictures and cleans up safely', asy
   await s.getByRole('button', { name: /^Delete \d+/ }).click();
   await page.locator('#dlg').getByRole('button', { name: 'Delete', exact: true }).click();
   await s.getByText('No duplicates found.').waitFor({ timeout: 30000 });
-  const left = ['IMG_20240315_a.png', 'IMG_20240316_b.png', 'IMG_20240317_copy.png'].filter((n) => existsSync(join(ESL_MEDIA_ROOT, 'Photos', '2024', '03', n)));
-  assert.ok(left.length >= 1 && left.length < 3, `one copy must always stay, files left: ${left}`);
+  if (ESL_MEDIA_ROOT) {
+    const left = ['IMG_20240315_a.png', 'IMG_20240316_b.png', 'IMG_20240317_copy.png'].filter((n) => existsSync(join(ESL_MEDIA_ROOT, 'Photos', '2024', '03', n)));
+    assert.ok(left.length >= 1 && left.length < 3, `one copy must always stay, files left: ${left}`);
+  }
 });
 
 // 6. Photos: timeline → month → real previews → viewer.
@@ -178,6 +186,17 @@ await run('Theater shows the shelf, details and streams the file', async () => {
   const res = await page.request.get(new URL(src, ESL_LOGIN_URL).toString(), { headers: { Range: 'bytes=0-9' } });
   assert.equal(res.status(), 206);
   assert.equal((await res.body()).length, 10);
+  if (process.env.ESL_EXPECT_VIDEO) {
+    // A real H.264/AAC clip: it must decode and play, and seeking must work.
+    await page.waitForFunction(() => { const v = document.querySelector('#dlg video'); return v && v.readyState >= 2 && v.duration > 5 && v.currentTime > 0.2 && !v.error; }, null, { timeout: 60000 });
+    const seeked = await page.evaluate(async () => {
+      const v = document.querySelector('#dlg video');
+      v.currentTime = 4;
+      await new Promise((r) => v.addEventListener('seeked', r, { once: true }));
+      return v.currentTime >= 3.9 && !v.error && v.videoWidth === 320;
+    });
+    assert.ok(seeked, 'the video would not seek');
+  }
   await shot('theater-player');
   await page.locator('#dlg').getByRole('button', { name: 'Close' }).last().click();
 });

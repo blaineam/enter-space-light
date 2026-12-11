@@ -89,6 +89,13 @@ jobs:
         env:
           ESL_E2E_MOUNT: "1"
         run: go test -tags e2e -count=1 -timeout 15m -run TestE2E -v ./internal/daemon
+      # Libraries of 20,000 photos, 5,000 songs and 400 movies listed through
+      # real rclone from a simulated cloud with latency, a bandwidth cap, 429
+      # rate limiting and 503s. Totals must match the storage exactly.
+      - name: Large libraries on a simulated cloud
+        env:
+          ESL_SIM_SCALE: large
+        run: go test -count=1 -timeout 25m -run 'TestLargeLibraries|TestDoppelOverASlowCloud|TestStreamingARealVideo' -v ./internal/packs
       - name: A drive this process serves can be used by this process
         run: go test -tags e2e -count=5 -timeout 5m ./internal/linuxmount
 
@@ -129,6 +136,25 @@ jobs:
           name: paid-tabs-screenshots
           path: ui-shots
           if-no-files-found: ignore
+      # The same click-through against a simulated cloud: latency, a bandwidth
+      # cap, rate limiting (429), 503s, a large archive, and a real video.
+      - name: Paid tabs click-through on a simulated cloud (Chrome)
+        shell: pwsh
+        env:
+          ESL_E2E_UI: "1"
+          ESL_UI_BACKEND: sim
+          CGO_ENABLED: "0"
+          ESL_UI_SHOTS: ${{ github.workspace }}/ui-shots-sim
+        run: |
+          $env:NODE_PATH = "$env:RUNNER_TEMP/pw/node_modules"
+          go test -tags e2e -count=1 -timeout 15m -run TestE2EPacksUI -v ./internal/daemon
+      - name: Keep the simulated-cloud screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paid-tabs-screenshots-sim
+          path: ui-shots-sim
+          if-no-files-found: ignore
 
       - name: The cloud drive (end to end)
         shell: pwsh
@@ -151,6 +177,35 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+      # The paid tabs on Windows 11 on Arm, in the Edge that ships with it
+      # (Chrome has no Arm build on the runner). Local folder first, then a
+      # simulated cloud with throttling, rate limits and a real video.
+      - name: Paid tabs click-through (Edge, Arm)
+        if: matrix.os == 'windows-11-arm'
+        shell: pwsh
+        env:
+          ESL_E2E_UI: "1"
+          CGO_ENABLED: "0"
+          ESL_BROWSER_CHANNEL: msedge
+          ESL_UI_SHOTS: ${{ github.workspace }}/ui-shots-arm
+        run: |
+          if (-not (Get-Command node -ErrorAction SilentlyContinue)) { choco install nodejs-lts -y --no-progress; $env:Path += ";C:\Program Files\nodejs" }
+          npm install --no-save --prefix "$env:RUNNER_TEMP/pw" playwright-core
+          $env:NODE_PATH = "$env:RUNNER_TEMP/pw/node_modules"
+          go test -tags e2e -count=1 -timeout 15m -run TestE2EPacksUI -v ./internal/daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:ESL_UI_BACKEND = "sim"
+          $env:ESL_UI_SHOTS = "${{ github.workspace }}/ui-shots-arm-sim"
+          go test -tags e2e -count=1 -timeout 15m -run TestE2EPacksUI -v ./internal/daemon
+      - name: Keep the Arm screenshots
+        if: always() && matrix.os == 'windows-11-arm'
+        uses: actions/upload-artifact@v4
+        with:
+          name: paid-tabs-screenshots-arm
+          path: |
+            ui-shots-arm
+            ui-shots-arm-sim
+          if-no-files-found: ignore
       - name: Install LibreOffice and Vim
         shell: pwsh
         run: choco install libreoffice-fresh vim -y --no-progress

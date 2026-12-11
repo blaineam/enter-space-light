@@ -11,6 +11,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/blaineam/enter-space-light/internal/rcl"
@@ -45,47 +46,109 @@ func ListDir(ctx context.Context, c rcl.Caller, fsName, dir string, hashes bool)
 	return items, nil
 }
 
-// Walk visits every folder under root, parents before children. visit gets the
-// folder's own path and its direct entries. A folder that cannot be read is
-// reported through onErr (and skipped) so one bad folder never ends a scan;
-// a nil onErr ignores it. Returning an error from visit stops the walk.
+// walkWorkers is how many folders are listed at once. Cloud listings are
+// mostly waiting on the network, so a few in flight cut a big library's scan
+// time a lot without hammering the service.
+const walkWorkers = 6
+
+// Walk visits every folder under root, a folder always before its children.
+// visit gets the folder's own path and its direct entries; calls are serialized,
+// so it needs no locking of its own. A folder that cannot be read is reported
+// through onErr (and skipped) so one bad folder never ends a scan; a nil onErr
+// ignores it. Returning an error from visit stops the walk.
 func Walk(ctx context.Context, c rcl.Caller, fsName, root string, hashes bool, visit func(dir string, entries []Entry) error, onErr func(dir string, err error)) error {
-	stack := []string{strings.Trim(root, "/")}
-	for len(stack) > 0 {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		dir := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		items, err := ListDir(ctx, c, fsName, dir, hashes)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+	var (
+		mu     sync.Mutex
+		cond   = sync.NewCond(&mu)
+		stack  = []string{strings.Trim(root, "/")}
+		active int
+		stop   error
+		wg     sync.WaitGroup
+	)
+	defer context.AfterFunc(ctx, func() { mu.Lock(); cond.Broadcast(); mu.Unlock() })()
+	worker := func() {
+		defer wg.Done()
+		for {
+			mu.Lock()
+			for len(stack) == 0 && active > 0 && stop == nil && ctx.Err() == nil {
+				cond.Wait()
 			}
-			if onErr != nil {
-				onErr(dir, err)
+			if stop != nil || ctx.Err() != nil || len(stack) == 0 {
+				cond.Broadcast()
+				mu.Unlock()
+				return
 			}
-			continue
-		}
-		for i := range items {
-			if items[i].Path == "" {
-				items[i].Path = path.Join(dir, items[i].Name)
+			dir := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			active++
+			mu.Unlock()
+
+			items, err := ListDir(ctx, c, fsName, dir, hashes)
+
+			mu.Lock()
+			active--
+			switch {
+			case err != nil:
+				if ctx.Err() == nil && onErr != nil {
+					onErr(dir, err)
+				}
+			case stop == nil:
+				for i := range items {
+					if items[i].Path == "" {
+						items[i].Path = path.Join(dir, items[i].Name)
+					}
+				}
+				if verr := visit(dir, items); verr != nil {
+					stop = verr
+				} else {
+					subs := []string{}
+					for _, e := range items {
+						if e.IsDir {
+							subs = append(subs, e.Path)
+						}
+					}
+					sort.Sort(sort.Reverse(sort.StringSlice(subs)))
+					stack = append(stack, subs...)
+				}
 			}
+			cond.Broadcast()
+			mu.Unlock()
 		}
-		if err := visit(dir, items); err != nil {
-			return err
-		}
-		subs := []string{}
-		for _, e := range items {
-			if e.IsDir {
-				subs = append(subs, e.Path)
-			}
-		}
-		// Reverse-sorted so the stack pops them alphabetically.
-		sort.Sort(sort.Reverse(sort.StringSlice(subs)))
-		stack = append(stack, subs...)
 	}
-	return nil
+	for i := 0; i < walkWorkers; i++ {
+		wg.Add(1)
+		go worker()
+	}
+	wg.Wait()
+	if stop != nil {
+		return stop
+	}
+	return ctx.Err()
+}
+
+// Each runs fn over items with up to n at a time and stops at the first context
+// error. fn handles its own errors; Each only schedules.
+func Each[T any](ctx context.Context, n int, items []T, fn func(i int, it T)) error {
+	var wg sync.WaitGroup
+	ch := make(chan int)
+	for w := 0; w < n; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range ch {
+				fn(i, items[i])
+			}
+		}()
+	}
+	for i := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		ch <- i
+	}
+	close(ch)
+	wg.Wait()
+	return ctx.Err()
 }
 
 // Within reports whether p is root or lies under it (both slash paths, no
