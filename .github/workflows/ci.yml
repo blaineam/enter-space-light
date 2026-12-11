@@ -24,7 +24,10 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - name: UI script parses
-        run: node --check internal/ui/web/app.js
+        run: |
+          node --check internal/ui/web/app.js
+          node --check internal/ui/web/packs.js
+          node --test internal/ui/web/packs.test.mjs
       - name: rclone command list is current
         run: ./scripts/gen-rclonecli.sh && git diff --exit-code internal/rclonecli
       - name: Unit tests (race)

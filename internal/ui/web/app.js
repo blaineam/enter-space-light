@@ -35,7 +35,7 @@ async function api(method, path, body) {
   let data = null;
   try { data = await r.json(); } catch { /* empty */ }
   if (r.status === 401 && path === '/api/status') { signedOut(); throw new Error('signed out'); }
-  if (!r.ok) throw new Error((data && data.error) || r.statusText);
+  if (!r.ok) { const e = new Error((data && data.error) || r.statusText); e.status = r.status; e.data = data; throw e; }
   return data;
 }
 
@@ -736,6 +736,7 @@ function showTab(name) {
   for (const s of document.querySelectorAll('.tab')) s.classList.toggle('on', s.id === name);
   if (name === 'log') loadLog();
   if (name === 'portal') portalOpen();
+  document.dispatchEvent(new CustomEvent('esl-tab', { detail: name }));
   try { localStorage.setItem('esl-tab', name); } catch { /* storage may be unavailable */ }
 }
 for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('click', () => showTab(b.dataset.tab));
@@ -1123,6 +1124,7 @@ async function renderLicense() {
   fill(card,
     h('h2', {}, 'Packs'),
     h('p', {}, 'The drive, syncs and backups are free. Packs add libraries and tools, bought once, no subscription.'),
+    supportNote(),
     ...(L.catalog || []).map((c) => h('div', { class: 'permission' },
       h('div', {}, h('b', {}, c.title), h('span', { class: 'hint' }, c.blurb)),
       have.has(c.feature) ? h('span', { class: 'saved' }, 'Unlocked')

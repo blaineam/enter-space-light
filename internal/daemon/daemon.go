@@ -29,6 +29,7 @@ import (
 	"github.com/blaineam/enter-space-light/internal/license"
 	"github.com/blaineam/enter-space-light/internal/lock"
 	"github.com/blaineam/enter-space-light/internal/mounts"
+	"github.com/blaineam/enter-space-light/internal/packs"
 	"github.com/blaineam/enter-space-light/internal/paths"
 	"github.com/blaineam/enter-space-light/internal/rcl"
 	"github.com/blaineam/enter-space-light/internal/secrets"
@@ -68,6 +69,8 @@ type Daemon struct {
 	rc     rcl.Caller
 	hub    *hub
 	lic    *license.Manager
+	insp   packs.Inspector
+	dop    packs.Doppel
 
 	token   string // bearer for the CLI
 	session string // cookie for the UI window
@@ -284,6 +287,8 @@ func Start(o Options) (_ *Daemon, err error) {
 		logf("stopping syncs and unmounting")
 		cancel()
 		d.runner.StopAll(10 * time.Second)
+		d.insp.Stop()
+		d.dop.Stop()
 		d.mounts.Shutdown(20 * time.Second)
 		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = srv.Shutdown(sctx)

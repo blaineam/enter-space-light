@@ -77,6 +77,8 @@ func (d *Daemon) routes() http.Handler {
 	api.HandleFunc("PUT /api/license", d.putLicense)
 	api.HandleFunc("DELETE /api/license", d.deleteLicense)
 
+	d.registerPacks(api)
+
 	api.HandleFunc("PUT /api/prefs", d.putPrefs)
 	api.HandleFunc("POST /api/autostart", d.setAutostart)
 

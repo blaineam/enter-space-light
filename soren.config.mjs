@@ -30,7 +30,7 @@ export default {
     // both directions. Needs the Enter Space repo checked out beside this one.
     'apple-compat': { type: 'cmd', cmd: './scripts/check-apple-compat.sh',
                       description: 'Manifest format vs the Apple app codec, both directions' },
-    ui: { type: 'node-check', files: ['internal/ui/web/app.js'], description: 'Settings window script parses' },
+    ui: { type: 'node-check', files: ['internal/ui/web/app.js', 'internal/ui/web/packs.js'], description: 'Settings window script parses' },
     // The app on an emulator: Files-app operations against a real network
     // remote (checked on the server), phone backup + Time Portal + delete
     // guard, Wi-Fi holds, time zone, and restart after reboot. Boots the

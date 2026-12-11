@@ -7,6 +7,7 @@
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
+<script src="packs.js" defer></script>
 </head>
 <body>
 <header class="top">
@@ -15,6 +16,8 @@
     <button data-tab="drives" class="on">Drives</button>
     <button data-tab="syncs">Syncs &amp; Backups</button>
     <button data-tab="portal">Time Portal</button>
+    <button data-tab="doppel">Doppel</button>
+    <button data-tab="inspector">Space Inspector</button>
     <button data-tab="remotes">Remotes</button>
     <button data-tab="settings">Settings</button>
     <button data-tab="log">Log</button>
@@ -37,6 +40,8 @@
     <p class="lede">Browse a backup as it was at any earlier moment and bring back files, including ones that were deleted. Backups made by Enter Space on a Mac, iPhone or iPad open here too.</p>
     <div id="portal-body"></div>
   </section>
+  <section id="doppel" class="tab"></section>
+  <section id="inspector" class="tab"></section>
   <section id="remotes" class="tab">
     <div class="head"><h1>Remotes</h1><div class="row"><button id="edit-conf">Edit rclone.conf</button><button class="primary" id="add-remote">Add remote</button></div></div>
     <p class="lede" id="conf-path"></p>

@@ -16,6 +16,12 @@ The source stays open. What you pay for is the official signed build, updates an
 
 There is no subscription and no per-use charge. Prices live in the checkout, not in the app.
 
+## What the packs do
+
+- **Space Inspector** (`/api/inspector/*`): walks a remote or folder one listing at a time (no downloads), keeps per-folder totals and each folder's 50 biggest files, shows biggest-first with percentages, and deletes files or folders inside the scanned root only.
+- **Doppel** (`/api/doppel/*`): groups files by size and hash. Backends with native hashes (Drive, S3, OneDrive…) cost nothing extra; for others, only files sharing a size are downloaded and hashed. *Look-alike* mode downloads each picture (up to 40 MB, 20,000 pictures) and compares a 64-bit DCT perceptual hash (distance ≤ 10, like the Apple app). A keep rule (oldest, newest, largest, shortest name) marks one copy per group. Deleting refuses paths that are not in the last scan and refuses to remove every copy of a group.
+- Locked, each route answers `402 {error, feature, buyUrl}` and the tab shows the pack with a link to get it. The free core never touches these routes.
+
 ## How a key works
 
 `ESL1.<claims>.<signature>`: base64url JSON, signed with Ed25519 (`internal/license`).

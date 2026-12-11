@@ -202,3 +202,15 @@ body.os-android input[type=checkbox], body.os-android input[type=radio] { min-he
 .delrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
 .delrow > div { min-width: 0; }
 .delpath { overflow-wrap: anywhere; }
+
+/* Packs */
+.row.spread { justify-content: space-between; }
+.row.target select, .row.target input { flex: 1 1 200px; }
+.support-note { margin-top: 12px; }
+.space-row { display: grid; grid-template-columns: 24px 1fr auto; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+.space-size { text-align: right; white-space: nowrap; }
+.bar { height: 5px; border-radius: 3px; background: var(--line); margin-top: 4px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+.dop-file { display: grid; grid-template-columns: 24px 1fr auto; gap: 8px; align-items: center; word-break: break-all; }
+a.button { display: inline-block; text-decoration: none; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 6px 12px; border-radius: 8px; font-weight: 550; }
+a.button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
