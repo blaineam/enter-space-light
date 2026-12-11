@@ -104,13 +104,12 @@ await run('Doppel finds exact and look-alike pictures and cleans up safely', asy
   await s.getByText('Look-alikes').first().waitFor({ timeout: 60000 });
   await shot('doppel-groups');
   await s.getByRole('button', { name: 'Select the extras' }).click();
-  const before = await s.locator('.dop-file input:checked').count();
-  assert.ok(before >= 2, `expected extras to be selected, got ${before}`);
+  await page.waitForFunction(() => document.querySelectorAll('#doppel .dop-file input:checked').length >= 2, null, { timeout: 15000 });
   // Every group keeps one file unselected.
   assert.ok(await s.locator('.dop-file input:not(:checked)').count() >= 2);
   await s.getByRole('button', { name: /^Delete \d+/ }).click();
   await page.locator('#dlg').getByRole('button', { name: 'Delete', exact: true }).click();
-  await page.waitForFunction(() => /Freed/.test(document.getElementById('toast').textContent));
+  await s.getByText('No duplicates found.').waitFor({ timeout: 30000 });
   const left = ['IMG_20240315_a.png', 'IMG_20240316_b.png', 'IMG_20240317_copy.png'].filter((n) => existsSync(join(ESL_MEDIA_ROOT, 'Photos', '2024', '03', n)));
   assert.ok(left.length >= 1 && left.length < 3, `one copy must always stay, files left: ${left}`);
 });
