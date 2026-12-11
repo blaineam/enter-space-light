@@ -109,13 +109,6 @@ jobs:
           fc /w layout.txt internal\cloudfiles\cfapi\testdata\layout.txt
       - name: Windows unit tests
         run: go test -count=1 ./internal/cloudfiles/... ./internal/mounts/... ./internal/settings/...
-      - name: The cloud drive (end to end)
-        shell: pwsh
-        env:
-          ESL_E2E_SHELL: "1"
-          ESL_E2E_CLOUD: "1"
-          CGO_ENABLED: "0"
-        run: go test -tags e2e -count=1 -timeout 15m -run TestE2E -v ./internal/daemon
       # The paid tabs in a real Chrome (preinstalled on the runner): locked
       # views, unlocking with a key, then each pack end to end over a seeded
       # folder. Its own process, because it starts a second daemon.
@@ -137,6 +130,13 @@ jobs:
           path: ui-shots
           if-no-files-found: ignore
 
+      - name: The cloud drive (end to end)
+        shell: pwsh
+        env:
+          ESL_E2E_SHELL: "1"
+          ESL_E2E_CLOUD: "1"
+          CGO_ENABLED: "0"
+        run: go test -tags e2e -count=1 -timeout 15m -run TestE2E -v ./internal/daemon
   # Real programs against the built-in drive (LibreOffice, Vim, the Recycle
   # Bin, Defender…), on x64 and on Windows 11 on Arm.
   windows-apps:
