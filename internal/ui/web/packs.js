@@ -71,6 +71,9 @@ async function packCall(section, method, url, body) {
   }
 }
 
+// The window's CSP forbids inline style attributes; setting el.style from script is allowed.
+function barFill(percent) { const i = document.createElement('i'); i.style.width = Math.max(percent, 0.5) + '%'; return i; }
+
 function pct(n) { return (n >= 10 ? Math.round(n) : Math.round(n * 10) / 10) + '%'; }
 
 // =====================================================================
@@ -129,7 +132,7 @@ function renderInspector(body, st, lv) {
       h('div', { class: 'space-name' },
         r.isDir ? h('button', { class: 'link', onclick: () => { insp.cwd = r.path; inspectorTick(body); } }, '📁 ' + r.name)
           : h('span', {}, r.name ? '📄 ' + r.name : `${r.files.toLocaleString()} smaller files here`),
-        h('div', { class: 'bar' }, h('i', { style: `width:${Math.max(r.percent, 0.5)}%` }))),
+        h('div', { class: 'bar' }, barFill(r.percent))),
       h('div', { class: 'space-size' }, bytes(r.bytes), h('span', { class: 'hint' }, pct(r.percent) + (r.isDir && !r.ready ? ' · scanning…' : ''))));
   });
   const picked = [...insp.sel];
