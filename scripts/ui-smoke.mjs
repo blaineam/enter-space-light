@@ -1,0 +1,188 @@
+// Click-through of the paid tabs in a real Chrome. Started by
+// internal/daemon/e2e_packsui_test.go (TestE2EPacksUI), which seeds a sandboxed
+// daemon and passes everything in through the environment:
+//   ESL_LOGIN_URL    one-time login link for the settings window
+//   ESL_LICENSE_KEY  a key that unlocks every pack (typed into Settings → Packs)
+//   ESL_MEDIA_ROOT   folder behind the remote "media", to check deletes on disk
+//   ESL_UI_SHOTS     folder for screenshots (CI uploads it)
+// Needs playwright-core and a Chrome: `npm i playwright-core` (NODE_PATH works).
+// Prints "UI SMOKE OK" only when every step passed.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright-core');
+
+const { ESL_LOGIN_URL, ESL_LICENSE_KEY, ESL_MEDIA_ROOT, ESL_UI_SHOTS } = process.env;
+for (const [k, v] of Object.entries({ ESL_LOGIN_URL, ESL_LICENSE_KEY, ESL_MEDIA_ROOT, ESL_UI_SHOTS })) assert.ok(v, `${k} is required`);
+mkdirSync(ESL_UI_SHOTS, { recursive: true });
+
+const browser = await chromium.launch({ channel: process.env.ESL_BROWSER_CHANNEL || 'chrome', args: ['--autoplay-policy=no-user-gesture-required'] });
+const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+const problems = [];
+page.on('pageerror', (e) => problems.push('page error: ' + e.message));
+page.on('console', (m) => { if (m.type() === 'error' && !/402|Failed to load resource/.test(m.text())) problems.push('console: ' + m.text()); });
+
+let step = 0;
+async function shot(name) { await page.screenshot({ path: join(ESL_UI_SHOTS, `${String(++step).padStart(2, '0')}-${name}.png`) }); }
+async function tab(name) { await page.click(`#tabs button[data-tab="${name}"]`); await page.waitForSelector(`#${name}.tab.on`); }
+const section = (name) => page.locator(`#${name}`);
+async function run(name, fn) {
+  try { await fn(); console.log('ok  ' + name); }
+  catch (e) { await shot('FAILED-' + name.replace(/\W+/g, '-')).catch(() => {}); console.log('FAIL ' + name + ': ' + e.message); throw e; }
+}
+
+const SUPPORT = /completely optional/i;
+
+await page.goto(ESL_LOGIN_URL);
+await page.waitForSelector('#tabs');
+
+// 1. Locked: every pack shows what it is, a way to get it, and the support note.
+await run('every pack is locked without a key', async () => {
+  for (const [id, title] of [['photos', 'Photos'], ['music', 'Music'], ['theater', 'Theater'], ['doppel', 'Doppel'], ['inspector', 'Space Inspector']]) {
+    await tab(id);
+    const s = section(id);
+    await s.locator('.card.locked').waitFor();
+    assert.match(await s.locator('.card.locked h2').innerText(), new RegExp(title.split(' ').pop(), 'i'));
+    assert.ok(await s.locator('a.button.primary').count(), `${id}: no buy link`);
+    assert.match(await s.locator('.support-note').innerText(), SUPPORT, `${id}: support note`);
+  }
+  await shot('locked');
+});
+
+// 2. Free core stays usable while locked.
+await run('free tabs still work while locked', async () => {
+  await tab('drives');
+  await section('drives').locator('h1').waitFor();
+  await tab('syncs');
+  await tab('remotes');
+  assert.ok(await page.locator('#remote-list').innerText(), 'remotes list');
+});
+
+// 3. Unlock through the UI.
+await run('a license key unlocks the packs from Settings', async () => {
+  await tab('settings');
+  const card = page.locator('#license-card');
+  await card.locator('.support-note').waitFor();
+  await card.locator('input').fill(ESL_LICENSE_KEY);
+  await card.getByRole('button', { name: 'Unlock' }).click();
+  await card.getByText('Licensed').first().waitFor();
+  assert.equal(await card.getByText('Unlocked', { exact: true }).count(), 5);
+  await shot('unlocked');
+});
+
+// 4. Space Inspector.
+await run('Space Inspector scans, drills down and deletes', async () => {
+  await tab('inspector');
+  const s = section('inspector');
+  await s.getByRole('button', { name: 'Scan', exact: true }).click();
+  await s.getByRole('button', { name: /Junk/ }).waitFor();
+  await shot('inspector-root');
+  // Junk holds one big and one small file; Photos and others are folders too.
+  await s.getByRole('button', { name: /Junk/ }).click();
+  await s.getByText('big.bin').waitFor();
+  const row = s.locator('.space-row', { hasText: 'big.bin' });
+  assert.match(await row.innerText(), /KB|MB|bytes|B/i);
+  await row.locator('input[type=checkbox]').check();
+  await shot('inspector-selected');
+  await s.getByRole('button', { name: /^Delete 1/ }).click();
+  await page.locator('#dlg').getByRole('button', { name: 'Delete', exact: true }).click();
+  await s.locator('.space-row', { hasText: 'big.bin' }).waitFor({ state: 'detached' });
+  assert.ok(!existsSync(join(ESL_MEDIA_ROOT, 'Junk', 'big.bin')), 'big.bin should be gone from the storage');
+  assert.ok(existsSync(join(ESL_MEDIA_ROOT, 'Junk', 'small.bin')), 'small.bin must stay');
+});
+
+// 5. Doppel.
+await run('Doppel finds exact and look-alike pictures and cleans up safely', async () => {
+  await tab('doppel');
+  const s = section('doppel');
+  await s.getByText('Also find look-alike pictures').click();
+  await s.getByRole('button', { name: 'Find duplicates' }).click();
+  await s.getByText('Exact copies').first().waitFor({ timeout: 60000 });
+  await s.getByText('Look-alikes').first().waitFor({ timeout: 60000 });
+  await shot('doppel-groups');
+  await s.getByRole('button', { name: 'Select the extras' }).click();
+  const before = await s.locator('.dop-file input:checked').count();
+  assert.ok(before >= 2, `expected extras to be selected, got ${before}`);
+  // Every group keeps one file unselected.
+  assert.ok(await s.locator('.dop-file input:not(:checked)').count() >= 2);
+  await s.getByRole('button', { name: /^Delete \d+/ }).click();
+  await page.locator('#dlg').getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.waitForFunction(() => /Freed/.test(document.getElementById('toast').textContent));
+  const left = ['IMG_20240315_a.png', 'IMG_20240316_b.png', 'IMG_20240317_copy.png'].filter((n) => existsSync(join(ESL_MEDIA_ROOT, 'Photos', '2024', '03', n)));
+  assert.ok(left.length >= 1 && left.length < 3, `one copy must always stay, files left: ${left}`);
+});
+
+// 6. Photos: timeline → month → real previews → viewer.
+await run('Photos browses by date and shows previews', async () => {
+  await tab('photos');
+  const s = section('photos');
+  await s.getByRole('button', { name: 'Scan', exact: true }).click();
+  await s.getByRole('button', { name: 'Timeline' }).waitFor({ timeout: 60000 });
+  await s.getByRole('button', { name: /^Whole year/ }).first().waitFor();
+  await s.getByRole('button', { name: /^Mar/ }).first().click();
+  const img = s.locator('.tile img').first();
+  await img.waitFor();
+  await page.waitForFunction((el) => el.complete && el.naturalWidth > 0, await img.elementHandle());
+  await shot('photos-month');
+  await img.click();
+  const big = page.locator('#dlg .stage img');
+  await big.waitFor();
+  await page.waitForFunction((el) => el.complete && el.naturalWidth > 0, await big.elementHandle());
+  await shot('photos-viewer');
+  await page.locator('#dlg').getByRole('button', { name: 'Close' }).click();
+  await s.getByRole('button', { name: 'Albums' }).click();
+  await s.locator('.tile').first().waitFor();
+});
+
+// 7. Music: a real song really plays, and seeking works.
+await run('Music plays a song and seeks within it', async () => {
+  await tab('music');
+  const s = section('music');
+  await s.getByRole('button', { name: 'Scan', exact: true }).click();
+  await s.getByRole('button', { name: 'Test Band' }).waitFor({ timeout: 60000 });
+  await s.getByRole('button', { name: 'Test Band' }).click();
+  await s.getByRole('button', { name: /Tone/ }).click();
+  await page.waitForFunction(() => { const a = document.querySelector('#music audio'); return a && a.duration > 1 && a.currentTime > 0; }, null, { timeout: 30000 });
+  const ok = await page.evaluate(async () => {
+    const a = document.querySelector('#music audio');
+    a.currentTime = 1.2;
+    await new Promise((r) => a.addEventListener('seeked', r, { once: true }));
+    return a.currentTime > 1 && !a.error;
+  });
+  assert.ok(ok, 'seek failed');
+  await shot('music');
+  await s.getByRole('button', { name: '＋' }).first().click();
+  await page.locator('#dlg input[placeholder="Playlist name"]').fill('Smoke');
+  await page.locator('#dlg').getByRole('button', { name: 'Add' }).click();
+  await page.waitForFunction(() => /Added to Smoke/.test(document.getElementById('toast').textContent));
+});
+
+// 8. Theater: shelf with details from .nfo, poster, and the video stream is reachable.
+await run('Theater shows the shelf, details and streams the file', async () => {
+  await tab('theater');
+  const s = section('theater');
+  await s.getByRole('button', { name: 'Scan', exact: true }).click();
+  await s.getByRole('button', { name: /Sample Film/ }).waitFor({ timeout: 60000 });
+  await s.getByRole('button', { name: /Show/ }).first().waitFor();
+  const poster = s.locator('.tile.poster img').first();
+  await page.waitForFunction((el) => el.complete && el.naturalWidth > 0, await poster.elementHandle());
+  await shot('theater-shelf');
+  await s.getByRole('button', { name: /Sample Film/ }).click();
+  await page.locator('#dlg').getByText('A film made for the click-through test.').waitFor();
+  await page.locator('#dlg').getByRole('button', { name: 'Play' }).click();
+  const video = page.locator('#dlg video.theater-video');
+  await video.waitFor();
+  const src = await video.getAttribute('src');
+  const res = await page.request.get(new URL(src, ESL_LOGIN_URL).toString(), { headers: { Range: 'bytes=0-9' } });
+  assert.equal(res.status(), 206);
+  assert.equal((await res.body()).length, 10);
+  await shot('theater-player');
+  await page.locator('#dlg').getByRole('button', { name: 'Close' }).click();
+});
+
+await browser.close();
+assert.deepEqual(problems, [], 'the page reported errors:\n' + problems.join('\n'));
+console.log('UI SMOKE OK');
