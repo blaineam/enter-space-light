@@ -142,3 +142,9 @@ test('a refund notification puts the links on the signed revocation list and blo
   const renew = jwsWith({ notificationType: 'DID_RENEW', data: {} });
   assert.equal((await (await post(e, 'notify', { signedPayload: renew })).json()).ignored, true);
 });
+
+test('a hyphenated bundle id links through its underscore product id', async () => {
+  const e = env(); e.SUITE_BUNDLES = 'com.cenode.Tri-Add';
+  const jws = jwsWith({ bundleId: 'com.cenode.Tri-Add', productId: 'com.cenode.Tri_Add.suite.ultimate.yearly', originalTransactionId: '2000000123', environment: 'Production' });
+  assert.equal((await post(e, 'link', { jws })).status, 200);
+});

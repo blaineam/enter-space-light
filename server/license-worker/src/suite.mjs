@@ -149,7 +149,7 @@ async function ultimateSubscriber(jws, env) {
   const p = await verifyAppleJWS(jws, env);
   if (!p || !list(env.SUITE_BUNDLES).includes(p.bundleId)) return null;
   const parts = String(p.productId || '').split('.');
-  if (parts.slice(-3, -2)[0] !== 'suite' || parts.slice(-2, -1)[0] !== 'ultimate' || parts.slice(0, -3).join('.') !== p.bundleId) return null;
+  if (parts.slice(-3, -2)[0] !== 'suite' || parts.slice(-2, -1)[0] !== 'ultimate' || parts.slice(0, -3).join('.') !== p.bundleId.replace(/-/g, '_')) return null;
   if (p.revocationDate) return null;
   return { otid: String(p.originalTransactionId), environment: p.environment === 'Sandbox' ? 'Sandbox' : 'Production' };
 }
