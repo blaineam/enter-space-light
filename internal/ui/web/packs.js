@@ -275,8 +275,16 @@ async function libraryOpen(kind, title, lede, noun, draw) {
 
 function thumb(kind, p, size) { return `/api/${kind}/thumb?size=${size || 240}&path=${encodeURIComponent(p)}`; }
 function stream(kind, p) { return `/api/${kind}/stream?path=${encodeURIComponent(p)}`; }
+// Run fn when the shared dialog really closes. closeDialog() then openDialog()
+// (details → Play) leaves the first dialog's "close" event still queued, and it
+// arrives after the second dialog is open; an open dialog means it is stale.
+function onDialogClosed(fn) {
+  const dlg = $('dlg');
+  const handler = () => { if (dlg.open) return; dlg.removeEventListener('close', handler); fn(); };
+  dlg.addEventListener('close', handler);
+}
 function stopMediaOnClose(el) {
-  $('dlg').addEventListener('close', () => { try { el.pause(); el.removeAttribute('src'); el.load(); } catch { /* gone */ } }, { once: true });
+  onDialogClosed(() => { try { el.pause(); el.removeAttribute('src'); el.load(); } catch { /* gone */ } });
 }
 
 // ---------- Photos ----------
@@ -332,7 +340,7 @@ function viewer(items, start, slideshow) {
   play.onclick = toggle;
   openDialog('Photos', [stage, caption], [h('button', { type: 'button', onclick: () => go(-1) }, '‹'), play, h('button', { type: 'button', onclick: () => go(1) }, '›'),
     h('button', { type: 'button', onclick: () => closeDialog() }, 'Close')]);
-  $('dlg').addEventListener('close', () => clearInterval(timer), { once: true });
+  onDialogClosed(() => clearInterval(timer));
   paint();
   if (slideshow) toggle();
 }
@@ -430,7 +438,7 @@ function play(it, shelf) {
   v.addEventListener('timeupdate', () => { if (Date.now() - last > 10000) { last = Date.now(); save(); } });
   v.addEventListener('pause', save);
   stopMediaOnClose(v);
-  $('dlg').addEventListener('close', save, { once: true });
+  onDialogClosed(save);
   openDialog(it.show ? `${it.show} · S${it.season}E${it.episode}` : it.title, [v, msg], [h('button', { type: 'button', onclick: () => closeDialog() }, 'Close')]);
 }
 
