@@ -35,7 +35,6 @@ import (
 	"github.com/blaineam/enter-space-light/internal/tray"
 	"github.com/blaineam/enter-space-light/internal/version"
 	"github.com/blaineam/enter-space-light/internal/volumes"
-	"github.com/blaineam/enter-space-light/internal/winfsp"
 	"github.com/rclone/rclone/fs"
 )
 
@@ -75,9 +74,8 @@ type Daemon struct {
 	codesMu sync.Mutex
 	codes   map[string]time.Time
 
-	notice           atomic.Value // string shown as a banner
-	winfspInstalling atomic.Bool
-	failures         atomic.Int64 // unseen sync failures (tray badge)
+	notice   atomic.Value // string shown as a banner
+	failures atomic.Int64 // unseen sync failures (tray badge)
 
 	quitOnce sync.Once
 	quitCh   chan struct{}
@@ -429,13 +427,10 @@ func (d *Daemon) trayModel() tray.Model {
 		}
 	}
 	failed := d.failures.Load()
-	needWinFsp := runtime.GOOS == "windows" && doc.UsesWinFsp() && !winfsp.Installed()
-	m.Alert = trouble > 0 || failed > 0 || m.Locked || needWinFsp
+	m.Alert = trouble > 0 || failed > 0 || m.Locked
 	switch {
 	case m.Locked:
 		m.Status = "rclone.conf is locked — open to unlock"
-	case needWinFsp:
-		m.Status = "WinFsp needed — open to install"
 	case trouble > 0:
 		m.Status = fmt.Sprintf("%d drive(s) need attention", trouble)
 	case failed > 0:

@@ -569,10 +569,6 @@ func friendly(err error) string {
 		return "this build can't mount on this operating system"
 	case strings.Contains(low, "didn't find section in config file"):
 		return "this remote no longer exists in rclone.conf"
-	case strings.Contains(low, "cannot find winfsp") || strings.Contains(low, "winfsp"):
-		if strings.Contains(low, "not") || strings.Contains(low, "cannot") {
-			return "WinFsp is not installed — install it from the app's Settings"
-		}
 	case strings.Contains(low, "fusermount") && strings.Contains(low, "not found"):
 		return "FUSE is not installed — install the fuse3 package"
 	case strings.Contains(low, "no such host") || strings.Contains(low, "network is unreachable") || strings.Contains(low, "dial tcp"):

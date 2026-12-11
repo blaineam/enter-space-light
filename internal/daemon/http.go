@@ -28,7 +28,6 @@ import (
 	"github.com/blaineam/enter-space-light/internal/ui"
 	"github.com/blaineam/enter-space-light/internal/version"
 	"github.com/blaineam/enter-space-light/internal/volumes"
-	"github.com/blaineam/enter-space-light/internal/winfsp"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/fspath"
@@ -90,7 +89,6 @@ func (d *Daemon) routes() http.Handler {
 		_ = desktop.OpenFolder(paths.LogDir())
 		writeJSON(w, map[string]bool{"ok": true})
 	})
-	api.HandleFunc("POST /api/winfsp/install", d.installWinFsp)
 	api.HandleFunc("POST /api/android/permission", d.androidPermission)
 	api.HandleFunc("POST /api/quit", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]bool{"ok": true})
@@ -270,13 +268,6 @@ type Status struct {
 		Saved     bool         `json:"passwordSaved"`
 		Remotes   []remoteView `json:"remotes"`
 	} `json:"config"`
-	WinFsp struct {
-		Required   bool   `json:"required"`
-		Installed  bool   `json:"installed"`
-		Installing bool   `json:"installing"`
-		Notice     string `json:"notice"`
-		URL        string `json:"url"`
-	} `json:"winfsp"`
 	Prefs   settings.Prefs   `json:"prefs"`
 	Mounts  []mountView      `json:"mounts"`
 	Jobs    []jobView        `json:"jobs"`
@@ -308,10 +299,6 @@ func (d *Daemon) snapshot() Status {
 			return strings.ToLower(s.Config.Remotes[i].Name) < strings.ToLower(s.Config.Remotes[j].Name)
 		})
 	}
-	s.WinFsp.Required = runtime.GOOS == "windows" && doc.UsesWinFsp()
-	s.WinFsp.Installed = winfsp.Installed()
-	s.WinFsp.Installing = d.winfspInstalling.Load()
-	s.WinFsp.Notice, s.WinFsp.URL = winfsp.Notice, winfsp.URL
 	s.Prefs = doc.Prefs
 
 	ms := map[string]mounts.State{}
@@ -895,29 +882,6 @@ func (d *Daemon) logTail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, map[string]string{"text": text, "path": paths.LogFile()})
-}
-
-func (d *Daemon) installWinFsp(w http.ResponseWriter, _ *http.Request) {
-	if runtime.GOOS != "windows" {
-		httpErr(w, http.StatusBadRequest, "WinFsp is only needed on Windows")
-		return
-	}
-	if !d.winfspInstalling.CompareAndSwap(false, true) {
-		writeJSON(w, map[string]bool{"installing": true})
-		return
-	}
-	d.hub.notify()
-	go func() {
-		defer func() {
-			d.winfspInstalling.Store(false)
-			d.mounts.Kick()
-			d.hub.notify()
-		}()
-		if err := winfsp.Install(); err != nil {
-			logf("WinFsp install: %v", err)
-		}
-	}()
-	writeJSON(w, map[string]bool{"installing": true})
 }
 
 // uiOnly serves the static UI to GET/HEAD and refuses everything else.

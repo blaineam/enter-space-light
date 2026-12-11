@@ -18,7 +18,6 @@ import (
 	"github.com/blaineam/enter-space-light/internal/desktop"
 	"github.com/blaineam/enter-space-light/internal/paths"
 	"github.com/blaineam/enter-space-light/internal/settings"
-	"github.com/blaineam/enter-space-light/internal/winfsp"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -74,9 +73,6 @@ func (OSPlatform) MountFailed(m settings.Mount, mountPoint string) {
 
 // MountType picks rclone's mount implementation for a drive.
 func (OSPlatform) MountType(m settings.Mount) string {
-	if m.Driver == settings.DriverWinFsp {
-		return "" // rclone's cmount
-	}
 	return cloudfiles.MountType
 }
 
@@ -103,63 +99,35 @@ func dropStaleLetter(letter string) {
 }
 
 // Prepare: "" → the next free letter (see pickLetter); "X:" must be free; a
-// folder is used by the built-in drive if it is empty or already this
-// drive's. For WinFsp it must not exist yet (it is created as a reparse
-// point), and an empty leftover folder is removed for the user.
+// folder is used by the drive if it is empty or already this drive's.
 func (OSPlatform) Prepare(m settings.Mount, _ settings.Prefs) (string, error) {
-	builtIn := m.Driver != settings.DriverWinFsp
-	if !builtIn && !winfsp.Installed() {
-		return "", errors.New("WinFsp is not installed — install it from the app's Settings, or switch this drive to the built-in type")
-	}
 	done := func(mp string, err error) (string, error) {
-		if err == nil && builtIn {
+		if err == nil {
 			cloudfiles.Assign(mp, cloudfiles.Options{ID: m.ID, Name: m.Name, KeepDeleted: !m.PermanentDelete, ExpireDays: m.ExpireDays()})
 		}
 		return mp, err
 	}
 	mp := strings.TrimSpace(m.MountPoint)
 	if mp == "" {
-		if builtIn {
-			for l := 'D'; l <= 'Z'; l++ {
-				dropStaleLetter(string(l) + ":")
-			}
+		for l := 'D'; l <= 'Z'; l++ {
+			dropStaleLetter(string(l) + ":")
 		}
 		return done(autoLetter())
 	}
 	if settings.IsDriveLetter(mp) {
 		letter := strings.ToUpper(mp[:1])
-		if builtIn {
-			dropStaleLetter(letter + ":")
-		}
+		dropStaleLetter(letter + ":")
 		if letterTaken(letter[0]) {
 			return "", fmt.Errorf("drive %s: is already in use (possibly by a disconnected network drive) — pick another letter or leave it automatic", letter)
 		}
 		return done(letter+":", nil)
 	}
 	mp = filepath.Clean(mp)
-	if builtIn {
-		if !filepath.IsAbs(mp) {
-			return "", fmt.Errorf("%s must be a full path, like C:\\Users\\you\\Cloud", mp)
-		}
-		// The drive itself checks that the folder is safe to use.
-		return done(mp, nil)
+	if !filepath.IsAbs(mp) {
+		return "", fmt.Errorf("%s must be a full path, like C:\\Users\\you\\Cloud", mp)
 	}
-	if fi, err := os.Stat(mp); err == nil {
-		if !fi.IsDir() {
-			return "", fmt.Errorf("%s exists and is a file", mp)
-		}
-		entries, err := os.ReadDir(mp)
-		if err != nil || len(entries) > 0 {
-			return "", fmt.Errorf("folder %s is not empty — choose an empty or new folder", mp)
-		}
-		if err := os.Remove(mp); err != nil {
-			return "", fmt.Errorf("cannot prepare %s: %w", mp, err)
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(mp), 0o700); err != nil {
-		return "", err
-	}
-	return mp, nil
+	// The drive itself checks that the folder is safe to use.
+	return done(mp, nil)
 }
 
 // Healthy lists the root of the drive.

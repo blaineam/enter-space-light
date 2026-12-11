@@ -36,8 +36,7 @@ type Mount struct {
 	// MountPoint: "" = automatic (next free drive letter on Windows,
 	// <mountRoot>/<Name> on Linux). "X:" or a folder path otherwise.
 	MountPoint string `json:"mountPoint"`
-	// Driver picks how a Windows drive is made: DriverBuiltIn or
-	// DriverWinFsp. Other systems ignore it.
+	// Driver is always DriverBuiltIn (Windows Cloud Files). Kept for the file format.
 	Driver string `json:"driver,omitempty"`
 	// PermanentDelete turns off keeping deleted files on the server
 	// (built-in Windows drive only).
@@ -73,20 +72,7 @@ func (m Mount) ExpireDays() int {
 const (
 	// DriverBuiltIn uses Windows' Cloud Files API: nothing to install.
 	DriverBuiltIn = ""
-	// DriverWinFsp streams through the WinFsp driver, which the user
-	// installs separately.
-	DriverWinFsp = "winfsp"
 )
-
-// UsesWinFsp reports whether any drive needs WinFsp.
-func (s *Settings) UsesWinFsp() bool {
-	for _, m := range s.Mounts {
-		if m.Driver == DriverWinFsp {
-			return true
-		}
-	}
-	return false
-}
 
 // JobKind is the rclone operation a sync job runs.
 type JobKind string
@@ -224,7 +210,7 @@ func (s *Settings) Validate() error {
 			}
 			points[key] = m.Name
 		}
-		if m.Driver != DriverBuiltIn && m.Driver != DriverWinFsp {
+		if m.Driver != DriverBuiltIn {
 			return fmt.Errorf("mount %q: unknown drive type %q", m.Name, m.Driver)
 		}
 		if m.DeletedDays < KeepForever || m.DeletedDays > 3650 {

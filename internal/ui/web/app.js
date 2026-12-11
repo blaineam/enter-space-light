@@ -101,11 +101,6 @@ async function refresh() {
 function renderBanners() {
   const b = $('banners'); fill(b);
   if (S.notice) b.append(h('div', { class: 'banner info' }, h('span', {}, S.notice)));
-  if (S.winfsp.required && !S.winfsp.installed) {
-    b.append(h('div', { class: 'banner warn' },
-      h('span', {}, S.winfsp.installing ? 'Installing WinFsp… approve the Windows prompt if one appears.' : 'A drive set to stream with WinFsp needs the WinFsp driver. Install it, or edit the drive and choose the built-in type.'),
-      S.winfsp.installing ? null : h('button', { class: 'primary', onclick: () => act(() => api('POST', '/api/winfsp/install')) }, 'Install WinFsp')));
-  }
   for (const p of (S.android && S.android.permissions) || []) {
     if (p.granted || !p.required) continue;
     b.append(h('div', { class: 'banner warn' }, h('span', {}, p.title + ': ' + p.why), allowButton(p)));
@@ -282,14 +277,6 @@ function renderSettings() {
       p.granted ? h('span', { class: 'saved' }, 'Allowed') : allowButton(p))));
   }
   $('about-version').textContent = `Version ${S.version} · rclone ${S.rclone} · ${S.os}/${S.arch}`;
-  fill($('winfsp-notice'), S.winfsp.notice + ' — ', h('a', { href: S.winfsp.url, target: '_blank', rel: 'noopener' }, S.winfsp.url));
-
-  const wc = $('winfsp-card');
-  wc.classList.toggle('hidden', !S.winfsp.required);
-  fill(wc, h('h2', {}, 'WinFsp driver'),
-    h('p', {}, S.winfsp.installed ? 'Installed. Drives set to stream with WinFsp use it.' : 'Not installed. Drives set to stream with WinFsp cannot connect without it.'),
-    S.winfsp.installed ? null : h('button', { class: 'primary', disabled: S.winfsp.installing, onclick: () => act(() => api('POST', '/api/winfsp/install')) }, S.winfsp.installing ? 'Installing…' : 'Install WinFsp'));
-
   const cc = $('conf-card');
   fill(cc, h('h2', {}, 'rclone.conf'), h('p', { class: 'sub' }, S.config.path),
     S.config.encrypted ? h('p', {}, S.config.passwordSaved ? 'Encrypted. The password is saved on this device, so it unlocks when the app starts.' : 'Encrypted. You will be asked for the password each time Enter Space Light starts.')
@@ -428,13 +415,8 @@ function driveDialog(m, presetRemote) {
     where = h('input', { value: m.mountPoint, placeholder: S.mountRoot + '/<name>' });
     where.read = () => where.value.trim();
   }
-  const driver = h('select', {}, h('option', { value: '' }, 'Built into Windows (recommended)'), h('option', { value: 'winfsp' }, 'Streaming, with WinFsp'));
-  driver.value = m.driver || '';
-  const driverHelp = () => (driver.value === 'winfsp'
-    ? 'Needs the separate WinFsp driver. Files are read from the server as programs ask for them.'
-    : 'Nothing to install. Files download when first opened and stay on this PC. Changes upload automatically.');
-  const driverNote = h('p', { class: 'help' }, driverHelp());
-  driver.addEventListener('change', () => { driverNote.textContent = driverHelp(); });
+  const driver = h('input', { type: 'hidden', value: '' });
+  const driverNote = h('p', { class: 'help' }, 'Nothing to install. Files download when first opened and stay on this PC. Changes upload automatically.');
   const keep = h('select', {}, h('option', { value: '7' }, 'For 7 days'), h('option', { value: '0' }, 'For 30 days (recommended)'),
     h('option', { value: '90' }, 'For 90 days'), h('option', { value: '-1' }, 'Until I empty them'), h('option', { value: 'off' }, 'Don’t keep them'));
   // A value set by hand in settings.json stays selectable.

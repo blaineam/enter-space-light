@@ -600,10 +600,5 @@ func TestE2E(t *testing.T) {
 	}
 }
 
-// mountDriver: the streaming mount tests use WinFsp on Windows.
-func mountDriver() string {
-	if runtime.GOOS == "windows" {
-		return "winfsp"
-	}
-	return ""
-}
+// mountDriver: every Windows drive is the built-in Cloud Files drive.
+func mountDriver() string { return "" }

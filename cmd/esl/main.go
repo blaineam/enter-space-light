@@ -178,10 +178,6 @@ type statusDoc struct {
 		Path   string `json:"path"`
 		Locked bool   `json:"locked"`
 	} `json:"config"`
-	WinFsp struct {
-		Required  bool `json:"required"`
-		Installed bool `json:"installed"`
-	} `json:"winfsp"`
 	Mounts []struct {
 		ID     string `json:"id"`
 		Name   string `json:"name"`
@@ -234,9 +230,6 @@ func cmdStatus(args []string) int {
 		fmt.Print("  [LOCKED — run `esl open` to unlock]")
 	}
 	fmt.Println()
-	if s.WinFsp.Required && !s.WinFsp.Installed {
-		fmt.Println("WinFsp is not installed — run `esl open` and install it.")
-	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "\nDRIVE\tREMOTE\tSTATUS\tWHERE")
 	for _, m := range s.Mounts {
