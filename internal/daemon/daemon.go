@@ -71,6 +71,7 @@ type Daemon struct {
 	lic    *license.Manager
 	insp   packs.Inspector
 	dop    packs.Doppel
+	libs   libraries
 
 	token   string // bearer for the CLI
 	session string // cookie for the UI window
@@ -289,6 +290,7 @@ func Start(o Options) (_ *Daemon, err error) {
 		d.runner.StopAll(10 * time.Second)
 		d.insp.Stop()
 		d.dop.Stop()
+		d.libs.stopAll()
 		d.mounts.Shutdown(20 * time.Second)
 		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = srv.Shutdown(sctx)

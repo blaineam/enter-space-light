@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
+	"github.com/rclone/rclone/fs/cache"
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/config/configfile"
 	"github.com/rclone/rclone/fs/log"
@@ -119,6 +121,30 @@ func (Local) Call(ctx context.Context, method string, in Params) (out Params, er
 		out = Params{}
 	}
 	return out, nil
+}
+
+// Open reads a stored file, from offset for count bytes (count < 0 = to the
+// end), straight from the backend so a player can seek without a download. It
+// also returns the file's size.
+func (Local) Open(ctx context.Context, fsName, p string, offset, count int64) (io.ReadCloser, int64, error) {
+	f, err := cache.Get(ctx, fsName)
+	if err != nil && !errors.Is(err, fs.ErrorIsFile) {
+		return nil, 0, err
+	}
+	o, err := f.NewObject(ctx, p)
+	if err != nil {
+		return nil, 0, err
+	}
+	var opts []fs.OpenOption
+	if offset > 0 || count >= 0 {
+		end := int64(-1)
+		if count >= 0 {
+			end = offset + count - 1
+		}
+		opts = append(opts, &fs.RangeOption{Start: offset, End: end})
+	}
+	rc, err := o.Open(ctx, opts...)
+	return rc, o.Size(), err
 }
 
 // JobStatus is rclone's job/status reply, trimmed.

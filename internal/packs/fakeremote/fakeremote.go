@@ -3,9 +3,11 @@
 package fakeremote
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -141,4 +143,27 @@ func (r *Remote) Call(ctx context.Context, method string, in rcl.Params) (rcl.Pa
 		return rcl.Params{}, nil
 	}
 	return nil, fmt.Errorf("fake remote: no method %s", method)
+}
+
+// Open implements packs.Opener.
+func (r *Remote) Open(ctx context.Context, _ string, p string, offset, count int64) (io.ReadCloser, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Calls = append(r.Calls, "open")
+	f, ok := r.Files[strings.Trim(p, "/")]
+	if !ok {
+		return nil, 0, errors.New("object not found")
+	}
+	d := f.Data
+	if offset > int64(len(d)) {
+		offset = int64(len(d))
+	}
+	d = d[offset:]
+	if count >= 0 && count < int64(len(d)) {
+		d = d[:count]
+	}
+	return io.NopCloser(bytes.NewReader(d)), int64(len(f.Data)), nil
 }

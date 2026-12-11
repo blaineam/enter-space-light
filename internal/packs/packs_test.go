@@ -388,3 +388,7 @@ func TestDelete(t *testing.T) {
 		t.Fatal("missing file should error")
 	}
 }
+
+func decodeConfig(b []byte) (image.Config, string, error) {
+	return image.DecodeConfig(bytes.NewReader(b))
+}

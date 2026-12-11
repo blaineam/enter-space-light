@@ -230,8 +230,212 @@ function doppelDelete(body, paths) {
     } }, 'Delete')]);
 }
 
+// =====================================================================
+// Libraries: Photos, Music, Theater
+// =====================================================================
+// One shell for all three: pick where the media lives, scan, then browse.
+// Scans only read listings (plus small .nfo files for Theater); pictures and
+// posters are fetched as small previews, and music and video stream with seeking.
+const lib = {};
+
+async function libraryOpen(kind, title, lede, noun, draw) {
+  const sec = $(kind);
+  const tp = targetPicker();
+  const status = h('p', { class: 'hint' });
+  const body = h('div', { class: 'lib-body' });
+  const st0 = await packCall(sec, 'GET', `/api/${kind}/state`).catch(() => null);
+  if (st0 === null) return; // locked: the tab already shows the pack
+  const scan = h('button', { class: 'primary', onclick: async () => {
+    const r = await packCall(sec, 'POST', `/api/${kind}/scan`, tp.get()).catch((e) => { toast(e.message, true); return null; });
+    if (r) tick();
+  } }, st0.done ? 'Rescan' : 'Scan');
+  fill(sec,
+    h('div', { class: 'head' }, h('h1', {}, title)),
+    h('p', { class: 'lede' }, lede),
+    tp.empty ? h('p', { class: 'hint' }, 'Add a remote first (Remotes tab).') : [tp.nodes, tp.box, h('div', { class: 'row' }, scan, h('button', { onclick: async () => { await api('POST', `/api/${kind}/stop`); tick(); } }, 'Stop'))],
+    status, body, supportNote());
+  let drawn = false;
+  async function tick() {
+    clearTimeout(lib[kind]);
+    let st;
+    try { st = await api('GET', `/api/${kind}/state`); } catch (e) { status.textContent = e.message; return; }
+    scan.textContent = st.done ? 'Rescan' : 'Scan';
+    status.textContent = st.running ? `Scanning… ${st.seen.toLocaleString()} files seen, ${st.items.toLocaleString()} ${noun}${st.current ? ' · ' + st.current : ''}`
+      : st.error ? 'Scan: ' + st.error
+      : st.done ? `${st.items.toLocaleString()} ${noun} in ${st.fs}${st.path}` + (st.skipped ? ` · ${st.skipped} folders could not be read` : '')
+      : `Choose where your ${noun} are and scan. Only listings are read.`;
+    if (st.done && (!drawn || st.running === false && !body.dataset.scanned)) { drawn = true; body.dataset.scanned = '1'; draw(body); }
+    if (st.running && $(kind).classList.contains('on')) { delete body.dataset.scanned; lib[kind] = setTimeout(tick, 1000); }
+  }
+  tick();
+}
+
+function thumb(kind, p, size) { return `/api/${kind}/thumb?size=${size || 240}&path=${encodeURIComponent(p)}`; }
+function stream(kind, p) { return `/api/${kind}/stream?path=${encodeURIComponent(p)}`; }
+function stopMediaOnClose(el) {
+  $('dlg').addEventListener('close', () => { try { el.pause(); el.removeAttribute('src'); el.load(); } catch { /* gone */ } }, { once: true });
+}
+
+// ---------- Photos ----------
+function photosOpen() {
+  libraryOpen('photos', 'Photos', 'A photo timeline over any storage: years, months, albums and a slideshow. Dates come from file names and year/month folders, else the modified time. Previews are small and cached; the originals stay where they are.', 'photos and videos', async (body) => {
+    const tabs = h('div', { class: 'row' });
+    const grid = h('div', { class: 'photo-grid' });
+    const crumb = h('div', { class: 'row' });
+    let mode = 'timeline';
+    const show = async (m) => { mode = m; await draw(); };
+    async function draw() {
+      fill(tabs, ...['timeline', 'albums'].map((m) => h('button', { class: m === mode ? 'primary' : '', onclick: () => show(m) }, m === 'timeline' ? 'Timeline' : 'Albums')));
+      fill(crumb); fill(grid);
+      if (mode === 'timeline') {
+        const years = await api('GET', '/api/photos/timeline');
+        fill(grid, years.map((y) => h('div', { class: 'card wide' },
+          h('b', {}, y.year), h('span', { class: 'hint' }, ` ${y.count.toLocaleString()} items`),
+          h('div', { class: 'row' }, h('button', { class: 'link', onclick: () => openItems(`${y.year}`, `/api/photos/month?year=${y.year}&month=0`) }, 'Whole year'),
+            y.months.map((m) => h('button', { class: 'link', onclick: () => openItems(`${y.year}-${String(m.month).padStart(2, '0')}`, `/api/photos/month?year=${y.year}&month=${m.month}`) }, `${new Date(2000, m.month - 1).toLocaleString(undefined, { month: 'short' })} (${m.count})`))))));
+      } else {
+        const als = await api('GET', '/api/photos/albums');
+        fill(grid, als.map((a) => h('button', { class: 'tile', onclick: () => openItems(a.name, '/api/photos/folder?path=' + encodeURIComponent(a.folder)) },
+          a.cover ? h('img', { src: thumb('photos', a.cover), loading: 'lazy', alt: '' }) : h('div', { class: 'ph' }, '🎞'),
+          h('span', {}, a.name), h('span', { class: 'hint' }, a.count.toLocaleString() + ' items'))));
+      }
+    }
+    async function openItems(title, url) {
+      const items = await api('GET', url);
+      fill(crumb, h('button', { class: 'link', onclick: draw }, '← Back'), h('b', {}, title), h('span', { class: 'hint' }, ` ${items.length.toLocaleString()} items`),
+        h('button', { onclick: () => viewer(items, 0, true) }, 'Slideshow'));
+      fill(grid, items.map((it, i) => h('button', { class: 'tile small', onclick: () => viewer(items, i, false) },
+        it.video ? h('div', { class: 'ph' }, '▶') : h('img', { src: thumb('photos', it.path), loading: 'lazy', alt: it.name }), h('span', { class: 'hint' }, it.name))));
+    }
+    fill(body, tabs, crumb, grid);
+    draw();
+  });
+}
+
+function viewer(items, start, slideshow) {
+  let i = start, timer = null;
+  const stage = h('div', { class: 'stage' });
+  const caption = h('p', { class: 'hint' });
+  const play = h('button', { type: 'button' }, '');
+  function paint() {
+    const it = items[i];
+    stopMediaOnClose(stage);
+    fill(stage, it.video ? h('video', { src: stream('photos', it.path), controls: true, autoplay: true }) : h('img', { src: stream('photos', it.path), alt: it.name }));
+    caption.textContent = `${it.name} · ${(it.date || '').slice(0, 10)} · ${i + 1} of ${items.length}`;
+    play.textContent = timer ? 'Pause' : 'Slideshow';
+  }
+  const go = (d) => { i = (i + d + items.length) % items.length; paint(); };
+  const toggle = () => { if (timer) { clearInterval(timer); timer = null; } else timer = setInterval(() => go(1), 4000); paint(); };
+  play.onclick = toggle;
+  openDialog('Photos', [stage, caption], [h('button', { type: 'button', onclick: () => go(-1) }, '‹'), play, h('button', { type: 'button', onclick: () => go(1) }, '›'),
+    h('button', { type: 'button', onclick: () => closeDialog() }, 'Close')]);
+  $('dlg').addEventListener('close', () => clearInterval(timer), { once: true });
+  paint();
+  if (slideshow) toggle();
+}
+
+// ---------- Music ----------
+function musicOpen() {
+  libraryOpen('music', 'Music', 'A music library over your own storage: artists, albums, search and playlists. Names come from your folders (Artist / Album / 01 - Title); songs play straight from the storage and seek without downloading.', 'songs', async (body) => {
+    const audio = h('audio', { controls: true, preload: 'none' });
+    const now = h('p', { class: 'hint' }, 'Nothing playing');
+    const list = h('div', { class: 'card' });
+    const search = h('input', { type: 'search', placeholder: 'Search songs, artists, albums' });
+    let queue = [], at = 0;
+    const playAt = (n) => { if (n >= queue.length) return; at = n; audio.src = stream('music', queue[n].path); audio.play().catch(() => {}); now.textContent = `${queue[n].title} · ${queue[n].artist} · ${queue[n].album}`; };
+    audio.addEventListener('ended', () => playAt(at + 1));
+    audio.addEventListener('error', () => { now.textContent = 'This file can’t be played here. Its format may not be supported by this window.'; });
+    const trackRows = (tracks) => tracks.map((t, n) => h('div', { class: 'track' },
+      h('button', { class: 'link', onclick: () => { queue = tracks; playAt(n); } }, `${t.track ? t.track + '. ' : ''}${t.title}`), h('span', { class: 'hint' }, `${t.artist} — ${t.album}`),
+      h('button', { class: 'link', title: 'Add to a playlist', onclick: () => addToPlaylist(t.path) }, '＋')));
+    async function artists() {
+      const a = await api('GET', '/api/music/artists');
+      fill(list, h('div', { class: 'row' }, h('button', { class: 'link', onclick: playlists }, 'Playlists')),
+        a.map((x) => h('div', { class: 'track' }, h('button', { class: 'link', onclick: () => albums(x.name) }, x.name), h('span', { class: 'hint' }, `${x.albums} albums · ${x.tracks} songs`))));
+    }
+    async function albums(artist) {
+      const tr = await api('GET', '/api/music/tracks?artist=' + encodeURIComponent(artist));
+      const by = new Map();
+      for (const t of tr) { if (!by.has(t.album)) by.set(t.album, []); by.get(t.album).push(t); }
+      fill(list, h('button', { class: 'link', onclick: artists }, '← Artists'), h('h2', {}, artist),
+        h('button', { onclick: () => { queue = tr; playAt(0); } }, 'Play all'),
+        [...by].map(([al, ts]) => h('div', {}, h('h3', {}, al), trackRows(ts))));
+    }
+    async function playlists() {
+      const ps = await api('GET', '/api/music/playlists');
+      fill(list, h('button', { class: 'link', onclick: artists }, '← Artists'), h('h2', {}, 'Playlists'),
+        ps.length ? ps.map((p) => h('div', { class: 'track' }, h('button', { class: 'link', onclick: () => { queue = p.paths.map((x) => ({ path: x, title: x.split('/').pop().replace(/\.[^.]+$/, ''), artist: '', album: p.name })); playAt(0); } }, `${p.name} (${p.paths.length})`),
+          h('button', { class: 'link danger', onclick: async () => { await api('DELETE', '/api/music/playlists?name=' + encodeURIComponent(p.name)); playlists(); } }, 'Delete'))) : h('p', { class: 'hint' }, 'No playlists yet. Use ＋ beside a song.'));
+    }
+    async function addToPlaylist(path) {
+      const ps = await api('GET', '/api/music/playlists');
+      const sel = h('select', {}, ps.map((p) => h('option', { value: p.name }, p.name)), h('option', { value: '' }, 'New playlist…'));
+      const name = h('input', { placeholder: 'Playlist name' });
+      const { err } = openDialog('Add to playlist', [field('Playlist', sel), field('Name', name)], [h('button', { type: 'button', onclick: () => closeDialog() }, 'Cancel'),
+        h('button', { type: 'button', class: 'primary', onclick: async () => {
+          const n = sel.value || name.value.trim(); const cur = ps.find((p) => p.name === n);
+          try { await api('PUT', '/api/music/playlists', { name: n, paths: [...(cur ? cur.paths : []), path] }); closeDialog(); toast('Added to ' + n); }
+          catch (e) { err.textContent = e.message; }
+        } }, 'Add')]);
+    }
+    search.addEventListener('input', async () => {
+      if (!search.value.trim()) { artists(); return; }
+      const r = await api('GET', '/api/music/search?q=' + encodeURIComponent(search.value));
+      fill(list, h('p', { class: 'hint' }, `${r.length} found`), trackRows(r));
+    });
+    fill(body, h('div', { class: 'card player' }, audio, now), search, list);
+    artists();
+  });
+}
+
+// ---------- Theater ----------
+function theaterOpen() {
+  libraryOpen('theater', 'Theater', 'A movie and TV shelf over your own storage with posters, details and continue watching. Titles come from file and folder names (and .nfo files if you have them); posters from poster.jpg or folder.jpg beside the video.', 'movies and episodes', async (body) => {
+    const shelf = await api('GET', '/api/theater/shelf');
+    const card = (it, label, onclick) => h('button', { class: 'tile poster', onclick },
+      it.poster ? h('img', { src: thumb('theater', it.poster, 320), loading: 'lazy', alt: '' }) : h('div', { class: 'ph' }, '🎬'), h('span', {}, label), h('span', { class: 'hint' }, ''));
+    const row = (title, cards) => cards.length ? h('div', {}, h('h2', {}, title), h('div', { class: 'photo-grid' }, cards)) : null;
+    fill(body,
+      row('Continue watching', shelf.continue.map((it) => card(it, it.show ? `${it.show} S${it.season}E${it.episode}` : it.title, () => play(it, shelf)))),
+      row('Movies', shelf.movies.map((it) => card(it, it.title + (it.year ? ` (${it.year})` : ''), () => details(it, shelf)))),
+      row('Shows', shelf.shows.map((s) => card({ poster: s.poster }, s.name, () => showDialog(s, shelf)))),
+      !shelf.movies.length && !shelf.shows.length ? h('p', { class: 'hint' }, 'No videos found in that folder.') : null);
+  });
+}
+
+function details(it, shelf) {
+  openDialog(it.title + (it.year ? ` (${it.year})` : ''), [it.poster ? h('img', { class: 'poster-big', src: thumb('theater', it.poster, 480), alt: '' }) : null, h('p', {}, it.plot || 'No description.'), h('p', { class: 'hint' }, it.path)],
+    [h('button', { type: 'button', onclick: () => closeDialog() }, 'Close'), h('button', { type: 'button', class: 'primary', onclick: () => { closeDialog(); play(it, shelf); } }, 'Play')]);
+}
+
+function showDialog(s, shelf) {
+  const seasons = new Map();
+  for (const e of s.episodes) { if (!seasons.has(e.season)) seasons.set(e.season, []); seasons.get(e.season).push(e); }
+  openDialog(s.name, [...seasons].map(([n, eps]) => h('div', {}, h('h3', {}, 'Season ' + n),
+    eps.map((e) => h('div', { class: 'track' }, h('button', { class: 'link', onclick: () => { closeDialog(); play(e, shelf); } }, `${e.episode}. ${e.title || 'Episode ' + e.episode}`),
+      h('span', { class: 'hint' }, shelf.progress[e.path] ? Math.round(shelf.progress[e.path].position / 60) + ' min in' : ''))))) , [h('button', { type: 'button', onclick: () => closeDialog() }, 'Close')]);
+}
+
+function play(it, shelf) {
+  const v = h('video', { src: stream('theater', it.path), controls: true, autoplay: true, class: 'theater-video' });
+  const msg = h('p', { class: 'hint' });
+  const p0 = (shelf.progress || {})[it.path];
+  if (p0 && p0.duration && p0.position < p0.duration * 0.95) v.addEventListener('loadedmetadata', () => { v.currentTime = p0.position; }, { once: true });
+  v.addEventListener('error', () => { msg.textContent = 'This video can’t be played in this window; its format or codec may not be supported.'; });
+  let last = 0;
+  const save = () => { if (v.duration) api('POST', '/api/theater/progress', { path: it.path, position: v.currentTime, duration: v.duration }).catch(() => {}); };
+  v.addEventListener('timeupdate', () => { if (Date.now() - last > 10000) { last = Date.now(); save(); } });
+  v.addEventListener('pause', save);
+  stopMediaOnClose(v);
+  $('dlg').addEventListener('close', save, { once: true });
+  openDialog(it.show ? `${it.show} · S${it.season}E${it.episode}` : it.title, [v, msg], [h('button', { type: 'button', onclick: () => closeDialog() }, 'Close')]);
+}
+
 // ---------- wire into the tabs ----------
 document.addEventListener('esl-tab', (e) => {
   if (e.detail === 'doppel') doppelOpen();
   if (e.detail === 'inspector') inspectorOpen();
+  if (e.detail === 'photos') photosOpen();
+  if (e.detail === 'music') musicOpen();
+  if (e.detail === 'theater') theaterOpen();
 });

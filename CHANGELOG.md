@@ -7,6 +7,7 @@ All notable changes to Enter Space Light. Versions follow [Semantic Versioning](
 - The Windows drive is the built-in Cloud Files drive only; the WinFsp option is gone.
 - Packs and licenses: offline-verified keys, Settings → Packs, `esl license`, a license worker for Lemon Squeezy and Paddle. See docs/PACKS-AND-LICENSES.md.
 - New pack: **Space Inspector** (what is using space, folder by folder, with delete) and **Doppel** (duplicate finder: exact matches from the storage's own fingerprints or a download for storage without them, and look-alike pictures by perceptual hash; delete never removes the last copy). Both read through rclone, so they work on any remote; locked, their routes answer 402 and their tabs show the pack. Every paid screen carries the optional-support note in nine languages.
+- New packs: **Photos** (timeline by year and month, albums by folder, viewer and slideshow, small cached previews), **Music** (artists, albums, search, playlists, gapless-enough queue, seeking without downloading) and **Theater** (movies and shows with posters, `.nfo` details, resume and continue watching). Each indexes one storage folder by reading listings, remembers the index between runs, and serves only files that index found. Names come from folders and file names; embedded tags and online metadata are not read yet.
 
 ## [Unreleased]
 

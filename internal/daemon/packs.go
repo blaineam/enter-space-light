@@ -158,6 +158,7 @@ func (d *Daemon) doppelDelete(w http.ResponseWriter, r *http.Request) {
 
 // registerPacks mounts the paid routes. Kept together so the gate is easy to audit.
 func (d *Daemon) registerPacks(api *http.ServeMux) {
+	d.registerLibraries(api)
 	api.HandleFunc("POST /api/inspector/scan", d.requires(license.FeatureInspector, d.inspectorScan))
 	api.HandleFunc("GET /api/inspector/state", d.requires(license.FeatureInspector, d.inspectorState))
 	api.HandleFunc("POST /api/inspector/stop", d.requires(license.FeatureInspector, d.inspectorStop))
