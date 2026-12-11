@@ -66,7 +66,7 @@ func TestE2EPacksUI(t *testing.T) {
 		put("Movies/Sample Film (2021)/Sample Film (2021).mp4", cloudsim.SampleVideo())
 		put("Movies/Sample Film (2021)/Sample Film (2021).nfo", []byte("<movie><title>Sample Film</title><year>2021</year><plot>A film made for the click-through test.</plot></movie>"))
 		put("Movies/Sample Film (2021)/poster.png", cloudsim.Picture(200, 300, 33))
-		put("Movies/Show/Season 1/Show S01E01 Pilot.mp4", cloudsim.SampleVideo())
+		put("Movies/Show/Season 1/Show S01E01 Pilot.mp4", append(cloudsim.SampleVideo(), 0)) // differs by a byte, so Doppel does not call it a copy
 		put("Junk/big.bin", bytes.Repeat([]byte{7}, 300_000))
 		put("Junk/small.bin", []byte("tiny"))
 		write(t, filepath.Join(home, "rclone.conf"), fmt.Sprintf("[media]\ntype = alias\nremote = %s\n", root))
