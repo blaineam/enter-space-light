@@ -259,3 +259,22 @@ func TestNonCanonicalEncodingRejected(t *testing.T) {
 		t.Fatal("a token with altered trailing bits was accepted")
 	}
 }
+
+// A key minted by server/license-worker (JavaScript, WebCrypto) must verify
+// here. The vector is the worker test's "golden" output for seed 0x07 * 32;
+// regenerate with `node --test server/license-worker/test/` if the format changes.
+func TestWorkerMintedKeyVerifies(t *testing.T) {
+	const golden = "ESL1.eyJ2IjoxLCJpZCI6ImdvbGRlbi0xIiwicCI6ImVudGVyLXNwYWNlLXdpbmRvd3MiLCJmIjpbIm11c2ljIiwidGhlYXRlciJdLCJpYXQiOjE4MDAwMDAwMDAsImgiOiJHb2xkZW4ifQ.CTf-R4tC21DqzR_zqICISW9mhdzQSacIh38NE4kaNO4Ehasbidn-rDsVStkbB2swM1sVwOSM3f0Q6HMPoQHaCQ"
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = 7
+	}
+	pub := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+	c, err := Verify(golden, []ed25519.PublicKey{pub}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ID != "golden-1" || c.Holder != "Golden" || !c.Has(FeatureMusic) || !c.Has(FeatureTheater) || c.Has(FeaturePhotos) || c.Issued != 1_800_000_000 {
+		t.Fatalf("claims: %+v", c)
+	}
+}

@@ -1,0 +1,12 @@
+name = "esl-license"
+main = "src/index.mjs"
+compatibility_date = "2026-12-01"
+
+# Create the namespace, then paste its id: wrangler kv namespace create LICENSES
+# [[kv_namespaces]]
+# binding = "LICENSES"
+# id = "<fill in>"
+
+[vars]
+# processor product/variant/price id -> packs. Fill in after creating the products.
+PRODUCTS = "{}"
