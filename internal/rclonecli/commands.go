@@ -1,7 +1,7 @@
 // Package rclonecli embeds the full rclone command line as `esl rclone …`.
 //
 // Generated from rclone's cmd/all by scripts/gen-rclonecli.sh, minus
-// selfupdate (it would replace the esl binary with plain rclone).
+// selfupdate (it would replace the esl binary with plain rclone) and cmount (no WinFsp).
 package rclonecli
 
 import (
