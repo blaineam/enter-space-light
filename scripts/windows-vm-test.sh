@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 pattern=${1:-TestE2E}
 out=dist/windows-vm
 mkdir -p "$out"
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c -tags e2e,cmount -ldflags='-s -w' -o "$out/esl-e2e.exe" ./internal/daemon
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c -tags e2e -ldflags='-s -w' -o "$out/esl-e2e.exe" ./internal/daemon
 
 # Marks the VM as this run's, so that no command here touches anyone else's.
 export SOREN_VM_OWNER="${SOREN_VM_OWNER:-esl-$$-$(date +%s)}"

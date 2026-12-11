@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Cross-builds Enter Space Light. No cgo anywhere: Windows mounts load the
-# WinFsp DLL at runtime, Linux mounts use pure-Go FUSE.
+# Cross-builds Enter Space Light. No cgo anywhere: the Windows drive is the built-in
+# Cloud Files drive, Linux mounts use pure-Go FUSE.
 #
 #   scripts/build.sh [VERSION] [targets...]     default targets: all
 #   OUT=dist scripts/build.sh 0.1.0 linux/amd64
@@ -24,8 +24,8 @@ for t in "${TARGETS[@]}"; do
   dir="$OUT/esl-${VERSION#v}-${os}-${arch}"
   mkdir -p "$dir"
   if [ "$os" = windows ]; then
-    CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags cmount -trimpath -ldflags "$LDFLAGS" -o "$dir/esl.exe" ./cmd/esl
-    CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags cmount -trimpath -ldflags "$LDFLAGS -H=windowsgui" -o "$dir/EnterSpaceLight.exe" ./cmd/esl
+    CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o "$dir/esl.exe" ./cmd/esl
+    CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS -H=windowsgui" -o "$dir/EnterSpaceLight.exe" ./cmd/esl
   else
     CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o "$dir/esl" ./cmd/esl
   fi

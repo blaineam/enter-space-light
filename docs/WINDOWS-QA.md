@@ -111,8 +111,6 @@ the most serious kind of failure.
     connected: never-opened files must stay online-only.
 11. Remove a drive while it has a file that couldn't upload (make the remote
     folder read-only first): that file must remain on the PC.
-12. Repeat step 5 of section 2 once with the drive type set to **Streaming,
-    with WinFsp** (install WinFsp first; ask before the permission prompt).
 
 ## 3. Resilience
 

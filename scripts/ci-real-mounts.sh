@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Soren gate for what this Mac can't test: real WinFsp drives on Windows and
+# Soren gate for what this Mac can't test: real cloud drives on Windows and
 # real FUSE mounts on Linux. Passes only if GitHub Actions ran the CI workflow
 # for the CURRENT commit and every job (both real-mount end-to-end jobs
 # included) succeeded. Push first; it waits for a run in progress.

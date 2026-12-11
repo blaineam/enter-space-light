@@ -5,7 +5,7 @@
 //
 // Everything here is hermetic: ESL_HOME sandboxes settings, cache, rclone.conf
 // and mount folders, and the e2e test fails if a decoy RCLONE_CONFIG is ever
-// touched. Real drive mounts need WinFsp/FUSE, which this Mac doesn't have, so
+// touched. Real drive mounts need Windows/FUSE, which this Mac doesn't have, so
 // `real-mounts` gates on the GitHub Actions run for the same commit, where
 // both platforms mount for real.
 export default {
@@ -37,7 +37,7 @@ export default {
     // esl_qa AVD and shuts it down afterwards.
     android: { type: 'cmd', cmd: './scripts/android-qa.sh', description: 'Android app end-to-end on an emulator, plus lint',
                tags: ['regression'] },
-    // Real Windows drives (built-in and WinFsp) and FUSE mounts (Linux), from CI.
+    // Real Windows drives (built-in Cloud Files) and FUSE mounts (Linux), from CI.
     'real-mounts': { type: 'cmd', cmd: './scripts/ci-real-mounts.sh',
                      description: 'GitHub Actions: real-mount e2e on Windows + Linux for HEAD' },
   },
