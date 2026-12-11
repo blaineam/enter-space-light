@@ -106,7 +106,7 @@ async function inspectorTick(body) {
     st = await api('GET', '/api/inspector/state');
     lv = await api('GET', '/api/inspector/level?path=' + encodeURIComponent(insp.cwd));
   } catch (e) { fill(body, h('p', { class: 'error' }, e.message)); return; }
-  renderInspector(body, st, lv);
+  try { renderInspector(body, st, lv); } catch (e) { fill(body, h('p', { class: 'error' }, 'Could not draw the results: ' + e.message)); }
   if (st.running && $('inspector').classList.contains('on')) insp.poll = setTimeout(() => inspectorTick(body), 1000);
 }
 
@@ -120,7 +120,7 @@ function renderInspector(body, st, lv) {
     const to = acc;
     crumbs.push(' / ', h('button', { class: 'link', onclick: () => { insp.cwd = to; inspectorTick(body); } }, part));
   }
-  const rows = lv.rows.map((r) => {
+  const rows = (lv.rows || []).map((r) => {
     const key = r.path + (r.isDir ? '/' : '');
     const deletable = r.name !== '';
     insp.kinds.set(key, r.isDir);
@@ -188,7 +188,7 @@ async function doppelTick(body) {
   let r;
   try { r = await api('GET', '/api/doppel/groups?keep=' + encodeURIComponent(dop.keep)); }
   catch (e) { fill(body, h('p', { class: 'error' }, e.message)); return; }
-  renderDoppel(body, r.state, r.groups);
+  try { renderDoppel(body, r.state, r.groups || []); } catch (e) { fill(body, h('p', { class: 'error' }, 'Could not draw the results: ' + e.message)); }
   if (r.state.running && $('doppel').classList.contains('on')) dop.poll = setTimeout(() => doppelTick(body), 1000);
 }
 

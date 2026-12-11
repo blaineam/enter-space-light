@@ -58,15 +58,18 @@ type Inspector struct {
 // Start begins a scan of fsName:dir, replacing any earlier one.
 func (in *Inspector) Start(c rcl.Caller, fsName, dir string) {
 	dir = strings.Trim(dir, "/")
+	// Set up before returning, so a poll right after Start already sees the
+	// scan (and an empty tree) instead of "scan a folder first".
+	in.job.Stop()
+	root := &Node{Name: path.Base(dir), Path: dir, Children: map[string]*Node{}}
+	if dir == "" {
+		root.Name = fsName
+	}
+	in.mu.Lock()
+	in.st = InspectorState{FS: fsName, Path: dir, Running: true}
+	in.root = root
+	in.mu.Unlock()
 	in.job.Start(func(ctx context.Context) {
-		root := &Node{Name: path.Base(dir), Path: dir, Children: map[string]*Node{}}
-		if dir == "" {
-			root.Name = fsName
-		}
-		in.mu.Lock()
-		in.st = InspectorState{FS: fsName, Path: dir, Running: true}
-		in.root = root
-		in.mu.Unlock()
 		err := Walk(ctx, c, fsName, dir, false, func(d string, entries []Entry) error {
 			in.mu.Lock()
 			defer in.mu.Unlock()
@@ -204,7 +207,7 @@ func (in *Inspector) Level(p string, limit int) (Level, bool) {
 			}
 		}
 	}
-	lv := Level{Path: n.Path, Bytes: n.Bytes}
+	lv := Level{Path: n.Path, Bytes: n.Bytes, Rows: []Row{}}
 	for _, c := range n.Children {
 		lv.Rows = append(lv.Rows, Row{Name: c.Name, Path: c.Path, IsDir: true, Bytes: c.Bytes, Files: in.filesUnder(c), Ready: c.done})
 	}

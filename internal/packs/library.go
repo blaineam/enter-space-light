@@ -173,10 +173,11 @@ func (l *Library) IsPoster(p string) bool {
 // lets the theater scan read .nfo files.
 func (l *Library) Start(c rcl.Caller, open Opener, fsName, dir string) {
 	dir = strings.Trim(dir, "/")
+	l.job.Stop()
+	l.mu.Lock()
+	l.st = LibraryState{Kind: l.Kind, FS: fsName, Path: dir, Running: true, Items: l.st.Items}
+	l.mu.Unlock()
 	l.job.Start(func(ctx context.Context) {
-		l.mu.Lock()
-		l.st = LibraryState{Kind: l.Kind, FS: fsName, Path: dir, Running: true, Items: l.st.Items}
-		l.mu.Unlock()
 		items, err := l.scan(ctx, c, open, fsName, dir)
 		l.mu.Lock()
 		defer l.mu.Unlock()

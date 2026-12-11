@@ -133,6 +133,10 @@ func TestInspector(t *testing.T) {
 		t.Fatal("no scan yet")
 	}
 	in.Start(r, "r:", "")
+	// Straight after Start the scan already exists, with an empty (never nil) listing.
+	if lv, ok := in.Level("", 10); !ok || lv.Rows == nil || !in.State().Running && !in.State().Done {
+		t.Fatalf("level right after Start: %+v ok=%v", lv, ok)
+	}
 	in.Wait()
 	st := in.State()
 	if !st.Done || st.Files != 4 || st.Bytes != 5450 || st.Folders != 3 {

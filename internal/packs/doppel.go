@@ -85,11 +85,12 @@ func (d *Doppel) Start(c rcl.Caller, fsName, dir string, opt DoppelOptions) {
 	if opt.MaxImages <= 0 {
 		opt.MaxImages = defaultMaxImages
 	}
+	d.job.Stop()
+	d.mu.Lock()
+	d.st = DoppelState{FS: fsName, Path: dir, Phase: "listing", Running: true}
+	d.grp, d.fs = nil, fsName
+	d.mu.Unlock()
 	d.job.Start(func(ctx context.Context) {
-		d.mu.Lock()
-		d.st = DoppelState{FS: fsName, Path: dir, Phase: "listing", Running: true}
-		d.grp, d.fs = nil, fsName
-		d.mu.Unlock()
 		groups, err := d.scan(ctx, c, fsName, dir, opt)
 		d.mu.Lock()
 		defer d.mu.Unlock()
