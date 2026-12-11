@@ -1,0 +1,59 @@
+# Packs and licenses
+
+The source stays open. What you pay for is the official signed build, updates and the packs below. Anyone can still compile it themselves.
+
+## What is free and what is a pack
+
+| | |
+|---|---|
+| **Free, always** | The Cloud Files drive in File Explorer, syncs, scheduled jobs, backups and Time Portal, the tray, the settings window |
+| **Pack: Theater** | Movie and TV shelf over your storage |
+| **Pack: Photos** | Photo timeline over your storage |
+| **Pack: Music** | Music library over your storage |
+| **Pack: Doppel** | Duplicate finder, exact and look-alike |
+| **Pack: Space Inspector** | What is using space, folder by folder |
+| **All packs** (lifetime) | Every pack above, including ones added later |
+
+There is no subscription and no per-use charge. Prices live in the checkout, not in the app.
+
+## How a key works
+
+`ESL1.<claims>.<signature>`: base64url JSON, signed with Ed25519 (`internal/license`).
+
+- The app embeds only public keys (`keys.go`; more than one allows rotation), so it verifies offline and never phones home.
+- Claims: order id, product (`enter-space-windows`), packs, issue time, optional expiry, and a masked holder (`j***@example.com`).
+- A key for another product, a tampered key, a non-canonical encoding and an expired key are all refused.
+- Refunds: the worker publishes a signed revocation list (`ESLR1`). The app keeps the newest list it saw, never accepts an older one, and a missing list never locks anyone out.
+- `all` grants every feature, including ones that do not exist yet.
+
+In the app: Settings → Packs, or `esl license KEY`. Gated API routes answer `402` with the pack and the buy link (`daemon.requires`).
+
+## Issuing keys
+
+The private key is a 32-byte seed. It lives in the issuer's macOS Keychain (`esl-license-signing-key`) and, once deployed, as the worker secret `SIGNING_KEY`. It is never in the repo.
+
+```
+go build -o eslkey ./cmd/eslkey
+ESL_SIGNING_KEY=$(security find-generic-password -a license-signing -s esl-license-signing-key -w) \
+  ./eslkey sign -id gift-001 -features theater,music -holder "A. Friend"
+./eslkey verify TOKEN
+ESL_SIGNING_KEY=… ./eslkey revoke ls-<order>   # prints a signed revocation list
+```
+
+## Selling outside the Microsoft Store
+
+A merchant of record (Lemon Squeezy or Paddle) is the seller: it takes payment, handles VAT and sales tax, EU trader duties and refunds. `server/license-worker` turns its webhooks into keys:
+
+1. Create one product per pack and one for All packs in the processor.
+2. Put their ids in `PRODUCTS` in `wrangler.toml`, e.g. `{"123":["theater"],"456":["all"]}`.
+3. `wrangler kv namespace create LICENSES`, paste the id, then `wrangler secret put SIGNING_KEY` and the processor's webhook secret (`LS_WEBHOOK_SECRET` or `PADDLE_WEBHOOK_SECRET`).
+4. Point the processor's webhook at `/webhook/lemonsqueezy` or `/webhook/paddle`; send buyers to a page that shows `/claim?order=<uuid>` after checkout.
+5. Test mode first: a test order must mint a key that `eslkey verify` accepts.
+
+The worker's `/claim` treats the order id as the secret, so it only accepts UUID-length ids (the Lemon Squeezy `identifier`, a Paddle `txn_…` id), never the sequential order number.
+
+Nothing is deployed yet: that waits on choosing a processor and opening an account.
+
+## Tests
+
+`go test ./internal/license ./internal/daemon`, `node --test server/license-worker/test/`, and the `license` step of the end-to-end suite. The Go suite verifies a key minted by the JavaScript worker, so the two sides cannot drift.

@@ -2,6 +2,11 @@
 
 All notable changes to Enter Space Light. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased (Windows paid edition)
+
+- The Windows drive is the built-in Cloud Files drive only; the WinFsp option is gone.
+- Packs and licenses: offline-verified keys, Settings → Packs, `esl license`, a license worker for Lemon Squeezy and Paddle. See docs/PACKS-AND-LICENSES.md.
+
 ## [Unreleased]
 
 - New (Windows): drives now use the **cloud files support built into Windows** by default, the same feature OneDrive uses. There is no driver to install, no permission prompt during setup, and no third-party licence involved. A drive is still a drive letter, or a folder if you prefer.
