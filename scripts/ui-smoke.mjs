@@ -131,7 +131,7 @@ await run('Photos browses by date and shows previews', async () => {
   await big.waitFor();
   await page.waitForFunction((el) => el.complete && el.naturalWidth > 0, await big.elementHandle());
   await shot('photos-viewer');
-  await page.locator('#dlg').getByRole('button', { name: 'Close' }).click();
+  await page.locator('#dlg').getByRole('button', { name: 'Close' }).last().click();
   await s.getByRole('button', { name: 'Albums' }).click();
   await s.locator('.tile').first().waitFor();
 });
@@ -179,7 +179,7 @@ await run('Theater shows the shelf, details and streams the file', async () => {
   assert.equal(res.status(), 206);
   assert.equal((await res.body()).length, 10);
   await shot('theater-player');
-  await page.locator('#dlg').getByRole('button', { name: 'Close' }).click();
+  await page.locator('#dlg').getByRole('button', { name: 'Close' }).last().click();
 });
 
 await browser.close();
